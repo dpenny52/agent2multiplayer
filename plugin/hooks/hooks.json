@@ -1,0 +1,105 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:multiplayer:slack",
+            "tool": "hook_event",
+            "timeout": 10,
+            "input": {
+              "event": "UserPromptSubmit",
+              "session_id": "${session_id}",
+              "transcript_path": "${transcript_path}",
+              "prompt": "${prompt}"
+            }
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:multiplayer:slack",
+            "tool": "hook_event",
+            "timeout": 10,
+            "input": {
+              "event": "PreToolUse",
+              "session_id": "${session_id}",
+              "transcript_path": "${transcript_path}",
+              "tool_name": "${tool_name}",
+              "tool_use_id": "${tool_use_id}",
+              "tool_input": "${tool_input}"
+            }
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:multiplayer:slack",
+            "tool": "hook_event",
+            "timeout": 10,
+            "input": {
+              "event": "PostToolUse",
+              "session_id": "${session_id}",
+              "transcript_path": "${transcript_path}",
+              "tool_name": "${tool_name}",
+              "tool_use_id": "${tool_use_id}",
+              "tool_input": "${tool_input}",
+              "tool_response": "${tool_response}"
+            }
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:multiplayer:slack",
+            "tool": "hook_event",
+            "timeout": 10,
+            "input": {
+              "event": "PostToolUseFailure",
+              "session_id": "${session_id}",
+              "transcript_path": "${transcript_path}",
+              "tool_name": "${tool_name}",
+              "tool_use_id": "${tool_use_id}",
+              "tool_input": "${tool_input}",
+              "error": "${error}"
+            }
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:multiplayer:slack",
+            "tool": "hook_event",
+            "timeout": 10,
+            "input": {
+              "event": "Stop",
+              "session_id": "${session_id}",
+              "transcript_path": "${transcript_path}",
+              "last_assistant_message": "${last_assistant_message}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

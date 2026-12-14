@@ -1,0 +1,62 @@
+{
+  "display_information": {
+    "name": "Claude Multiplayer",
+    "description": "Share a local Claude Code terminal session into a Slack thread",
+    "background_color": "#d97757"
+  },
+  "features": {
+    "app_home": {
+      "messages_tab_enabled": true,
+      "messages_tab_read_only_enabled": false
+    },
+    "bot_user": {
+      "display_name": "claude-mp",
+      "always_online": true
+    },
+    "assistant_view": {
+      "assistant_description": "Your local Claude Code session, in Slack"
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "app_mentions:read",
+        "assistant:write",
+        "channels:history",
+        "channels:read",
+        "chat:write",
+        "files:write",
+        "groups:history",
+        "groups:read",
+        "im:history",
+        "mpim:history",
+        "reactions:read",
+        "reactions:write",
+        "users:read"
+      ],
+      "user": [
+        "chat:write",
+        "reactions:write",
+        "channels:history"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "bot_events": [
+        "app_mention",
+        "message.channels",
+        "message.groups",
+        "message.im",
+        "message.mpim",
+        "reaction_added"
+      ]
+    },
+    "interactivity": {
+      "is_enabled": true
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true,
+    "token_rotation_enabled": false
+  }
+}

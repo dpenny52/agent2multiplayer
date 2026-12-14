@@ -1,0 +1,201 @@
+#!/usr/bin/env bun
+// Multiplayer for Claude Code: a channel MCP server that shares the running local
+// session into a Slack thread.
+//
+//   Slack thread  ──(Socket Mode)──▶  this server  ──notifications/claude/channel──▶  session
+//   session hooks ──(mcp_tool hook_event)──▶  this server  ──(chat.*Stream)──▶  Slack thread
+//
+// Stdout is the MCP transport, so nothing in this process may write to it.
+
+import { log, setLogFile } from './log.ts'
+
+// Some dependencies log with console.*; keep them off stdout.
+console.log = console.info = console.debug = console.warn = (...a: unknown[]) => log(...a)
+
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { z } from 'zod'
+import { hostname } from 'os'
+import { readConfig, missingConfig, LOG_FILE, ENV_FILE } from './config.ts'
+import { SlackClient } from './slack.ts'
+import { Share, SERVER_INSTRUCTIONS, type PermissionRequest } from './share.ts'
+
+setLogFile(LOG_FILE)
+const config = readConfig()
+log('starting', { cwd: process.cwd(), project: process.env.CLAUDE_PROJECT_DIR, hasBot: !!config.botToken, hasApp: !!config.appToken })
+
+const mcp = new Server(
+  { name: 'slack', version: '0.1.0' },
+  {
+    capabilities: {
+      tools: {},
+      experimental: {
+        'claude/channel': {},
+        // Safe to declare: only the host's Slack account can answer a permission
+        // prompt (buttons and "yes abcde" replies are checked against SLACK_HOST_USER).
+        'claude/channel/permission': {},
+      },
+    },
+    instructions: SERVER_INSTRUCTIONS,
+  },
+)
+
+let slack: SlackClient | null = null
+let share: Share | null = null
+
+function getSlack(): SlackClient {
+  if (!slack) slack = new SlackClient(config.botToken!, config.appToken!)
+  return slack
+}
+
+async function deliver(content: string, meta: Record<string, string>) {
+  await mcp.notification({ method: 'notifications/claude/channel', params: { content, meta } })
+}
+
+async function sendVerdict(request_id: string, behavior: 'allow' | 'deny') {
+  await mcp.notification({ method: 'notifications/claude/channel/permission', params: { request_id, behavior } })
+}
+
+// ---- permission relay ----
+
+mcp.setNotificationHandler(
+  z.object({
+    method: z.literal('notifications/claude/channel/permission_request'),
+    params: z.object({
+      request_id: z.string(),
+      tool_name: z.string(),
+      description: z.string(),
+      input_preview: z.string(),
+    }),
+  }) as any,
+  async ({ params }: { params: PermissionRequest }) => {
+    if (share?.active) await share.onPermissionRequest(params)
+  },
+)
+
+// ---- tools ----
+
+const OWN_TOOLS = new Set(['share_session', 'stop_sharing', 'share_status', 'hook_event'])
+
+const TOOLS = [
+  {
+    name: 'share_session',
+    description:
+      'Share this Claude Code session into a Slack thread so invited teammates can watch and talk to Claude. ' +
+      'Use when the user runs /multiplayer:share or asks to share the session to Slack. ' +
+      'If already sharing, invites the given people to the existing thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        invite: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'People who may talk to Claude in the thread: Slack handles (@alice), display names, or member IDs (U123…).',
+        },
+        channel: {
+          type: 'string',
+          description: 'Channel name (#eng) or ID. Defaults to SLACK_DEFAULT_CHANNEL.',
+        },
+        topic: { type: 'string', description: 'Optional one-line description of what the session is about.' },
+      },
+    },
+  },
+  {
+    name: 'stop_sharing',
+    description: 'Stop sharing this session to Slack. Use when the user runs /multiplayer:unshare or asks to stop sharing.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'share_status',
+    description: 'Show whether this session is shared to Slack, the thread link and who can talk to Claude.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'hook_event',
+    description: 'Internal plumbing for the multiplayer plugin\'s hooks. Never call this tool yourself.',
+    inputSchema: { type: 'object', properties: { event: { type: 'string' } }, additionalProperties: true },
+  },
+]
+
+mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
+
+const text = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) })
+
+mcp.setRequestHandler(CallToolRequestSchema, async req => {
+  const args = (req.params.arguments ?? {}) as Record<string, any>
+  try {
+    switch (req.params.name) {
+      case 'hook_event':
+        // Must answer fast and with JSON only: Claude Code reads it as hook output.
+        if (share?.active) share.onHook(args)
+        return text('{}')
+
+      case 'share_session': {
+        const missing = missingConfig(config)
+        if (missing.length) {
+          return text(
+            `Slack isn't configured yet. Missing: ${missing.join(', ')}.\n` +
+              `Put them in ${ENV_FILE} (see the plugin README for the Slack app manifest) and restart Claude Code.`,
+            true,
+          )
+        }
+        if (share?.active) {
+          const r = await share.invite(args.invite ?? [])
+          return text(share.summary() + (r ? '\n' + r : ''))
+        }
+        share = new Share(getSlack(), config, { deliver, sendVerdict, ownTools: OWN_TOOLS, cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(), host: hostname() })
+        const result = await share.start({ channel: args.channel, invite: args.invite ?? [], topic: args.topic })
+        return text(result)
+      }
+
+      case 'stop_sharing': {
+        if (!share?.active) return text('This session is not being shared.')
+        await share.stop('The host stopped sharing.')
+        share = null
+        return text('Stopped sharing. The Slack thread is marked as ended.')
+      }
+
+      case 'share_status':
+        return text(share?.active ? share.summary() : 'Not sharing. Run /multiplayer:share @people to start.')
+
+      default:
+        return text(`unknown tool: ${req.params.name}`, true)
+    }
+  } catch (err: any) {
+    log('tool error', req.params.name, err)
+    return text(`${req.params.name} failed: ${err?.data?.error ?? err?.message ?? err}`, true)
+  }
+})
+
+await mcp.connect(new StdioServerTransport())
+log('mcp connected')
+
+// ---- shutdown: mark the thread ended so people aren't talking to a dead session ----
+
+let shuttingDown = false
+async function shutdown(reason: string) {
+  if (shuttingDown) return
+  shuttingDown = true
+  log('shutting down:', reason)
+  setTimeout(() => process.exit(0), 4000).unref()
+  try {
+    if (share?.active) await share.stop('The host\'s Claude Code session ended.')
+  } catch (err) {
+    log('stop on shutdown failed', err)
+  }
+  try {
+    await slack?.disconnect()
+  } catch {}
+  process.exit(0)
+}
+process.stdin.on('end', () => shutdown('stdin end'))
+process.stdin.on('close', () => shutdown('stdin close'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGHUP', () => shutdown('SIGHUP'))
+process.on('unhandledRejection', err => log('unhandledRejection', err))
+process.on('uncaughtException', err => log('uncaughtException', err))
+setInterval(() => {
+  if (process.stdin.destroyed || process.stdin.readableEnded) shutdown('stdin gone')
+}, 5000).unref()
