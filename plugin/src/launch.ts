@@ -3,6 +3,9 @@
 // command line of the `claude` process we run under.
 
 import { spawnSync } from 'child_process'
+import { readFileSync } from 'fs'
+import { homedir } from 'os'
+import { join } from 'path'
 
 export const PLUGIN_SPEC = 'plugin:multiplayer@agent2multiplayer'
 export const LAUNCH_COMMAND = `claude --dangerously-load-development-channels ${PLUGIN_SPEC}`
@@ -45,4 +48,16 @@ export function channelEnabled(): boolean | undefined {
 /** Whether this session continues an earlier conversation (--continue / --resume). */
 export function resumedConversation(): boolean {
   return /\s(--continue|-c|--resume|-r)(\s|=|$)/.test(' ' + (claudeArgs() ?? '') + ' ')
+}
+
+/** `claude-mp` if the user has that alias (setup offers it), else the full command. */
+export function suggestedLaunch(): string {
+  const rcs = [process.env.SLACK_MP_RC_FILE, '.zshrc', '.bashrc', '.bash_profile', '.config/fish/config.fish']
+  for (const rc of rcs) {
+    if (!rc) continue
+    try {
+      if (/alias claude-mp[= ]/.test(readFileSync(rc.startsWith('/') ? rc : join(homedir(), rc), 'utf8'))) return 'claude-mp'
+    } catch {}
+  }
+  return LAUNCH_COMMAND
 }

@@ -10,7 +10,7 @@ import type { Config } from './config.ts'
 import { SlackClient, label, type SlackEvent } from './slack.ts'
 import { ThreadMirror } from './mirror.ts'
 import { TranscriptTail } from './transcript.ts'
-import { LAUNCH_COMMAND } from './launch.ts'
+import { suggestedLaunch } from './launch.ts'
 import { clip, defangTags, describeResult, describeTool, mentionedUsers, parseMaybeJson, resolveMentions } from './format.ts'
 
 export const SERVER_INSTRUCTIONS = [
@@ -187,7 +187,7 @@ export class Share {
     if (this.deps.inbound === false) {
       out +=
         `\n\nThis session was started without the Slack channel enabled, so it's VIEW-ONLY: the thread mirrors everything, but replies there can't reach Claude. ` +
-        `To let teammates talk to Claude, restart with:\n  ${LAUNCH_COMMAND} --continue`
+        `To let teammates talk to Claude, quit and restart with:\n  ${suggestedLaunch()} --continue\n(the thread picks back up automatically)`
     }
     out += '\nTell the user the link. Everything from here on is mirrored to that thread.'
     return out
@@ -765,7 +765,7 @@ export class Share {
             channel: this.channel,
             user,
             thread_ts: this.threadTs,
-            text: `This session is view-only: Claude can't read Slack replies because it wasn't started with the multiplayer channel. <@${this.hostUser}> can restart it with \`${LAUNCH_COMMAND} --continue\`.`,
+            text: `This session is view-only: Claude can't read Slack replies because it wasn't started with the multiplayer channel. <@${this.hostUser}> can restart it with \`${suggestedLaunch()} --continue\`.`,
           })
           .catch(() => {})
       }
