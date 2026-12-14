@@ -187,3 +187,17 @@ test('an unexpected streaming error falls back to plain messages instead of drop
   expect(posts.some(p => JSON.stringify(p.blocks).includes('perm_x_a'))).toBe(true)
   expect(posts.some(p => p.text.includes('waiting on approval'))).toBe(true)
 })
+
+test('an open approval prompt is re-posted into the next message on rollover, and answered there', async () => {
+  m.blocks([{ type: 'section', block_id: 'perm_x_q', text: { type: 'mrkdwn', text: 'approve?' } }], { sticky: true })
+  await m.flush()
+  now += LIMITS.maxAgeMs + 1
+  ;(m as any).checkAge()
+  await m.flush()
+  const restart = slack.of('chat.startStream')[1]
+  expect(JSON.stringify(restart.chunks)).toContain('perm_x_q')
+  m.blocks([{ type: 'context', block_id: 'perm_x_q', elements: [] }], { sticky: false })
+  await m.flush()
+  expect(m.holds('perm_x_q')).toBe(true)
+  expect(slack.of('chat.appendStream').at(-1).ts).toBe(restart && slack.calls.find(c => c.method === 'chat.startStream' && c.args === restart) ? 't2' : 't2')
+})
