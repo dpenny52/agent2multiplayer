@@ -64,6 +64,7 @@ Started Claude Code without the flag? `/multiplayer:share` still works as a **vi
 | `/multiplayer:setup` | Connect to Slack (add `reset` to start over) |
 | `/multiplayer:share [@people] [#channel] [topic]` | Share this session; if already shared, invite more people |
 | `/multiplayer:unshare` | Stop sharing |
+| `/multiplayer:status` | Is this session shared, where, and who can talk to Claude |
 
 ## Security model
 
@@ -80,6 +81,18 @@ The plugin is a Claude Code [channel](https://code.claude.com/docs/en/channels):
 - **Slack → session:** a Socket Mode connection (no public URL needed) receives thread messages and emits them as `notifications/claude/channel`. Permission prompts arrive via the channel permission relay and go out as Block Kit buttons.
 - **Session → Slack:** plugin hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) call the server directly (`mcp_tool` hooks), and the server tails the session transcript for Claude's narration and for Esc interrupts. Output goes out with Slack's streaming API (`chat.startStream` / `appendStream` / `stopStream`) in timeline mode, rolling over to a new message before Slack's 10-minute / 12k-character / 50-task limits.
 - **Several sessions at once:** each sharing session registers its threads locally; Slack spreads events across connections, so they forward each other's events over unix sockets.
+
+## FAQ
+
+**Whose Claude usage do teammates' messages use?** Yours: everything runs in your session, on your plan or API key.
+
+**Can I approve tools from my phone?** Yes. The Approve / Deny buttons work in Slack's mobile app (only for the host).
+
+**What if Claude asks me a question?** It shows up in the thread with its options so everyone can weigh in, but the answer is picked in the terminal.
+
+**Can I share two sessions at once?** Yes, each gets its own thread. They coordinate locally so every Slack message reaches the right one.
+
+**Does anything run in the cloud?** No. The bot connects out to Slack from your machine (Socket Mode); nothing needs a public URL or a server.
 
 ## Troubleshooting
 
