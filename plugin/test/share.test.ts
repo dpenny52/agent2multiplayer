@@ -353,3 +353,15 @@ test('sharing to a channel the bot cannot join explains how to invite it', async
   expect(share.active).toBe(false)
   expect(out).toContain('/invite')
 })
+
+test('inviting someone mid-turn does not cut off the running stream', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: '{"command":"npm test"}' })
+  await tick()
+  await share.mirror.flush()
+  slack.calls = []
+  await msg('UHOST', '<@UBOB>')
+  expect(slack.methods()).not.toContain('chat.stopStream')
+  expect(slack.of('chat.postMessage')[0].text).toContain('can now talk to Claude')
+})

@@ -287,7 +287,7 @@ export class Share {
     const fresh = added.filter(id => !this.participants.has(id))
     for (const id of fresh) this.participants.add(id)
     if (fresh.length) {
-      await this.mirror.post(`👋 ${fresh.map(id => `<@${id}>`).join(' ')} can now talk to Claude in this thread.`)
+      await this.mirror.post(`👋 ${fresh.map(id => `<@${id}>`).join(' ')} can now talk to Claude in this thread.`, {}, { keepStream: true })
       await this.updateRoot()
       this.persist()
     }
@@ -759,7 +759,8 @@ export class Share {
         }
         if (changed.length) {
           const who = changed.map(id => `<@${id}>`).join(' ')
-          await this.mirror.post(removing ? `🚪 ${who} can no longer talk to Claude in this thread.` : `👋 ${who} can now talk to Claude in this thread.`)
+          // keepStream: Claude may be mid-task; closing its stream would fail running cards.
+          await this.mirror.post(removing ? `🚪 ${who} can no longer talk to Claude in this thread.` : `👋 ${who} can now talk to Claude in this thread.`, {}, { keepStream: true })
           await this.updateRoot()
           this.persist()
         }
