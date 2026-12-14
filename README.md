@@ -21,7 +21,8 @@ You need macOS or Linux, [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/insta
 **1. Install the plugin** (in Claude Code):
 
 ```
-/plugin install multiplayer --marketplace dpenny52/agent2multiplayer
+/plugin marketplace add dpenny52/agent2multiplayer
+/plugin install multiplayer@agent2multiplayer
 ```
 
 **2. Connect Slack, once:**
