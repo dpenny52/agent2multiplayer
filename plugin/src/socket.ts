@@ -20,6 +20,8 @@ export interface Envelope {
 type Handler = (env: Envelope) => void | Promise<void>
 
 export class SocketMode {
+  /** Reconnect if nothing (events, pongs, Slack's own pings) arrives for this long. */
+  static STALE_MS = 3 * 60 * 1000
   private ws: WebSocket | null = null
   private stopped = false
   private backoff = 1000
@@ -37,12 +39,16 @@ export class SocketMode {
     this.stopped = false
     await this.open()
     if (!this.watchdog) {
-      // Slack sends events and server pings; if the socket goes quiet and
-      // looks dead, force a reconnect rather than trusting it.
+      // A socket can look open but be dead (laptop sleep, network change). Ping it,
+      // and if nothing at all has come back for a while, swap in a fresh connection.
       this.watchdog = setInterval(() => {
         if (this.stopped) return
         const ws = this.ws
-        if (!ws || ws.readyState === WebSocket.CLOSED) void this.reconnect('socket closed')
+        if (!ws || ws.readyState === WebSocket.CLOSED) return void this.reconnect('socket closed')
+        try {
+          ;(ws as any).ping?.()
+        } catch {}
+        if (Date.now() - this.lastSeen > SocketMode.STALE_MS) void this.reconnect('no traffic, assuming a dead connection')
       }, 15_000)
       ;(this.watchdog as any).unref?.()
     }
@@ -63,6 +69,7 @@ export class SocketMode {
     const res = await this.fetchImpl('https://slack.com/api/apps.connections.open', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.appToken}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+      signal: AbortSignal.timeout(15_000),
     })
     const body: any = await res.json()
     if (!body.ok) throw new Error(`apps.connections.open failed: ${body.error}`)
@@ -97,6 +104,13 @@ export class SocketMode {
           if (msg.type === 'hello') {
             hello = true
             clearTimeout(timer)
+            if (this.stopped) {
+              // stop() ran while this connection was opening.
+              try {
+                ws.close()
+              } catch {}
+              return resolve()
+            }
             const old = this.ws
             this.ws = ws
             this.backoff = 1000
@@ -134,6 +148,13 @@ export class SocketMode {
         })
         ws.addEventListener('error', () => {
           /* close follows */
+        })
+        // Bun's WebSocket answers pings and surfaces pongs; both mean the link is alive.
+        ws.addEventListener('pong' as any, () => {
+          this.lastSeen = Date.now()
+        })
+        ws.addEventListener('ping' as any, () => {
+          this.lastSeen = Date.now()
         })
       })
     })().finally(() => {

@@ -123,6 +123,9 @@ test('mentions of the bot are stripped from the prompt', async () => {
   expect(delivered[0].content).toBe('what time is it')
 })
 
+/** All Block Kit blocks sent inside streamed messages, in order. */
+const streamBlocks = () => slack.calls.flatMap(c => c.args.chunks ?? []).filter((c: any) => c.type === 'blocks').flatMap((c: any) => c.blocks)
+
 async function permission() {
   await share.onPermissionRequest({ request_id: 'abcde', tool_name: 'Bash', description: 'Run tests', input_preview: '{"command":"npm test"}' })
   await share.mirror.flush()
@@ -131,8 +134,7 @@ async function permission() {
 test('permission prompts get Approve/Deny buttons that only the host can use', async () => {
   await started(['alice'])
   await permission()
-  const prompt = slack.of('chat.postMessage').at(-1)
-  expect(JSON.stringify(prompt.blocks)).toContain('perm_allow')
+  expect(JSON.stringify(streamBlocks())).toContain('perm_allow')
   const click = (user: string, action: string) =>
     share.onSlackEvent({ type: 'interactive', body: { type: 'block_actions', user: { id: user }, actions: [{ action_id: action, value: 'abcde' }], message: { ts: 'x' } } })
   await click('UALICE', 'perm_allow')
@@ -234,4 +236,48 @@ test('resume reattaches to the old thread with the same people', async () => {
   expect(slack.of('chat.postMessage').at(-1).text).toContain('resumed')
   await msg('UBOB', 'still there?')
   expect(delivered.map(d => d.content)).toEqual(['still there?'])
+})
+
+test('the approval prompt sits inline right after its tool card, and is replaced by the outcome', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'run the tests' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: '{"command":"npm test","description":"Run tests"}' })
+  await permission()
+  const order = slack.calls.flatMap(c => c.args.chunks ?? []).map((c: any) => c.type === 'blocks' ? c.blocks[0].block_id : c.type === 'task_update' ? 'card:' + c.title : 'text')
+  expect(order.indexOf('card:Run tests')).toBeLessThan(order.indexOf('perm_abcde_q'))
+  await msg('UHOST', 'yes abcde')
+  await share.mirror.flush()
+  const replaced = streamBlocks().filter((b: any) => b.block_id === 'perm_abcde_a')
+  expect(replaced.at(-1).type).toBe('context')
+  expect(JSON.stringify(replaced.at(-1))).toContain('Approved')
+})
+
+test("a finished call only closes its own prompt, not a parallel call's of the same tool", async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  await share.onPermissionRequest({ request_id: 'aaaaa', tool_name: 'Bash', description: 'one', input_preview: '{"command":"npm run lint"}' })
+  await share.onPermissionRequest({ request_id: 'bbbbb', tool_name: 'Bash', description: 'two', input_preview: '{"command":"npm test"}' })
+  share.onHook({ event: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'x', tool_input: '{"command":"npm run lint"}' })
+  await tick()
+  await share.mirror.flush()
+  const outcomes = streamBlocks().filter((b: any) => b.type === 'context').map((b: any) => b.block_id)
+  expect(outcomes).toEqual(['perm_aaaaa_a'])
+  await msg('UHOST', 'yes bbbbb')
+  expect(verdicts).toEqual([['bbbbb', 'allow']])
+})
+
+test('without streaming, the prompt is its own message and gets edited when answered', async () => {
+  slack.handlers['chat.startStream'] = () => {
+    throw Object.assign(new Error('x'), { data: { error: 'unknown_method' } })
+  }
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', tool_input: '{"command":"ls"}' })
+  await tick()
+  await share.mirror.flush()
+  await permission()
+  expect(JSON.stringify(slack.of('chat.postMessage').at(-1).blocks)).toContain('perm_allow')
+  await msg('UHOST', 'no abcde')
+  expect(verdicts).toEqual([['abcde', 'deny']])
+  expect(JSON.stringify(slack.of('chat.update').at(-1).blocks)).toContain('Denied')
 })

@@ -67,9 +67,13 @@ export interface ShareDeps {
 }
 
 interface PendingPerm {
-  ts: string
   tool: string
   description: string
+  preview: string
+  /** Still showing buttons. */
+  open: boolean
+  /** Set when the prompt is its own message (streaming unavailable). */
+  ts?: string
 }
 
 const VERDICT_RE = /^\s*(y|yes|n|no|approve|deny|allow)\s+([a-km-z]{5})\s*$/i
@@ -366,6 +370,15 @@ export class Share {
     if (interrupted && this.turnActive) this.endTurn(undefined, true)
   }
 
+  /**
+   * A new prompt is starting. Drop transcript leftovers from before it, and if the
+   * previous turn was interrupted (Esc) without us noticing yet, close it out now.
+   */
+  private settlePreviousTurn() {
+    const r = this.tail?.read()
+    if (r?.interrupted && this.turnActive) this.endTurn(undefined, true)
+  }
+
   private turnActive = false
   private pump: ReturnType<typeof setInterval> | null = null
 
@@ -383,7 +396,6 @@ export class Share {
     this.pump = null
     if (interrupted) this.mirror.text('_⏹️ Interrupted_')
     this.mirror.turnEnd(finalText)
-    this.resolveStalePerms()
     this.markAnswered(interrupted)
   }
 
@@ -422,6 +434,7 @@ export class Share {
   }
 
   private async handleHook(args: Record<string, unknown>) {
+    if (!this.active) return
     const s = (k: string): string | undefined => {
       const v = args[k]
       return typeof v === 'string' && v && !v.startsWith('${') ? v : undefined
@@ -442,14 +455,14 @@ export class Share {
         if (/^<[a-z][\w-]*[\s>]/i.test(prompt)) {
           // Not typed by the host: a Slack message (<channel>, already in the thread),
           // a background subagent's report (<agent-message>), a task notification…
-          this.tail?.readNewAssistantText()
+          this.settlePreviousTurn()
           this.suppressTurn = false
           this.beginTurn()
           return
         }
         if (/^\/(multiplayer:)?(un)?share\b/.test(prompt)) return
         this.suppressTurn = false
-        this.tail?.readNewAssistantText() // drop leftovers from before this turn
+        this.settlePreviousTurn()
         this.beginTurn()
         this.mirror.post(`🖥️ ${this.hostName} (terminal): ${clip(prompt, 200)}`, {
           blocks: [
@@ -484,7 +497,7 @@ export class Share {
         const output = ok ? describeResult(toolName, parseMaybeJson(args.tool_response) ?? s('tool_response')) : clip(s('error') ?? 'Failed', 1500)
         this.mirror.toolEnd(toolId, ok, output, this.toolNames.get(toolId))
         this.toolNames.delete(toolId)
-        this.resolveStalePerms(toolName)
+        this.resolveStalePerms(toolName, parseMaybeJson(args.tool_input))
         return
       }
       case 'Stop': {
@@ -547,48 +560,72 @@ export class Share {
 
   // ---------------------------------------------------------------- permission relay
 
-  async onPermissionRequest(p: PermissionRequest) {
-    const id = p.request_id
-    const blocks: any[] = [
-      { type: 'section', text: { type: 'mrkdwn', text: `🔐 *Claude wants to use ${p.tool_name}*\n${clip(p.description, 2000)}` } },
-    ]
-    if (p.input_preview?.trim()) {
-      blocks.push({ type: 'section', text: { type: 'mrkdwn', text: '```' + clip(p.input_preview, 2800) + '```' } })
-    }
-    blocks.push(
+  private permBlocks(id: string, p: PendingPerm): any[] {
+    const preview = p.preview.trim() ? '\n```' + clip(p.preview, 2600) + '```' : ''
+    return [
+      {
+        type: 'section',
+        block_id: `perm_${id}_q`,
+        text: {
+          type: 'mrkdwn',
+          text:
+            `🔐 *Claude wants to use ${p.tool}*\n${clip(p.description, 1500)}${preview}\n` +
+            `_Only <@${this.hostUser}> can answer: the buttons, \`yes ${id}\` / \`no ${id}\`, or the terminal._`,
+        },
+      },
       {
         type: 'actions',
-        block_id: 'perm',
+        block_id: `perm_${id}_a`,
         elements: [
           { type: 'button', text: { type: 'plain_text', text: 'Approve' }, style: 'primary', action_id: 'perm_allow', value: id },
           { type: 'button', text: { type: 'plain_text', text: 'Deny' }, style: 'danger', action_id: 'perm_deny', value: id },
         ],
       },
-      {
-        type: 'context',
-        elements: [
-          { type: 'mrkdwn', text: `Only <@${this.hostUser}> can answer this. You can also reply \`yes ${id}\` or \`no ${id}\`, or answer in the terminal.` },
-        ],
-      },
-    )
-    const res = await this.mirror.post(`🔐 Claude wants to use ${p.tool_name}: ${clip(p.description, 200)}`, { blocks }, { keepStream: true })
-    if (res?.ts) this.pendingPerms.set(id, { ts: res.ts, tool: p.tool_name, description: p.description })
+    ]
   }
 
+  private resolvedBlocks(id: string, p: PendingPerm, outcome: string): any[] {
+    return [
+      { type: 'section', block_id: `perm_${id}_q`, text: { type: 'mrkdwn', text: `🔐 *${p.tool}*: ${clip(p.description, 1500)}` } },
+      { type: 'context', block_id: `perm_${id}_a`, elements: [{ type: 'mrkdwn', text: outcome }] },
+    ]
+  }
+
+  onPermissionRequest(req: PermissionRequest): Promise<void> {
+    // Queued behind hook handling so the prompt lands right after its tool's card.
+    const done = this.hookQueue.then(async () => {
+      if (!this.active) return
+      const id = req.request_id
+      const p: PendingPerm = { tool: req.tool_name, description: req.description, preview: req.input_preview ?? '', open: true }
+      this.pendingPerms.set(id, p)
+      if (this.pendingPerms.size > 50) this.pendingPerms.delete(this.pendingPerms.keys().next().value!)
+      if (this.mirror.streaming) {
+        this.mirror.blocks(this.permBlocks(id, p))
+        await this.mirror.flush()
+      } else {
+        const res = await this.mirror.post(`🔐 Claude wants to use ${p.tool}: ${clip(p.description, 200)}`, { blocks: this.permBlocks(id, p) }, { keepStream: true })
+        p.ts = res?.ts
+      }
+    })
+    this.hookQueue = done.catch(err => log('permission prompt failed', err))
+    return this.hookQueue
+  }
+
+  /** Replace a prompt's buttons with its outcome. */
   private async closePerm(id: string, outcome: string) {
     const p = this.pendingPerms.get(id)
-    if (!p) return
-    this.pendingPerms.delete(id)
+    if (!p?.open) return
+    p.open = false
     try {
-      await this.slack.call('chat.update', {
-        channel: this.channel,
-        ts: p.ts,
-        text: `${outcome}: ${p.tool}`,
-        blocks: [
-          { type: 'section', text: { type: 'mrkdwn', text: `🔐 *${p.tool}*: ${clip(p.description, 2000)}` } },
-          { type: 'context', elements: [{ type: 'mrkdwn', text: outcome }] },
-        ],
-      })
+      if (p.ts) {
+        await this.slack.call('chat.update', { channel: this.channel, ts: p.ts, text: `${outcome}: ${p.tool}`, blocks: this.resolvedBlocks(id, p, outcome) })
+      } else if (this.mirror.holds(`perm_${id}_q`)) {
+        this.mirror.blocks(this.resolvedBlocks(id, p, outcome))
+        await this.mirror.flush()
+      } else {
+        // The stream it was in has finished; say it on its own line instead.
+        await this.mirror.post(`${outcome}: ${p.tool}`, {}, { keepStream: true })
+      }
     } catch (err: any) {
       log('perm update failed', err?.data?.error ?? err)
     }
@@ -598,13 +635,23 @@ export class Share {
     if (!this.pendingPerms.has(id)) return false
     await this.deps.sendVerdict(id, allow ? 'allow' : 'deny')
     await this.closePerm(id, allow ? `✅ Approved by <@${by}> in Slack` : `🚫 Denied by <@${by}> in Slack`)
+    this.pendingPerms.delete(id)
     return true
   }
 
-  /** A tool finished or the turn ended, so any prompt for it was answered in the terminal. */
-  private resolveStalePerms(toolName?: string) {
-    for (const [id, p] of this.pendingPerms) {
-      if (!toolName || p.tool === toolName) void this.closePerm(id, '☑️ Answered in the terminal')
+  /**
+   * A tool call finished, so if it had a prompt open, it was answered in the terminal.
+   * Match on the call's input (not just the tool name): parallel calls of the same
+   * tool must not close each other's prompts.
+   */
+  private resolveStalePerms(toolName: string, input: Record<string, unknown> | undefined) {
+    const open = [...this.pendingPerms].filter(([, p]) => p.open && p.tool === toolName)
+    if (!open.length) return
+    const fold = (v: string) => v.replace(/\s+/g, ' ').trim()
+    const key = input ? Object.values(input).find((v): v is string => typeof v === 'string' && v.trim().length > 0) : undefined
+    for (const [id, p] of open) {
+      const matches = key ? fold(p.preview).includes(fold(key).slice(0, 60)) : open.length === 1
+      if (matches) void this.closePerm(id, '☑️ Answered in the terminal')
     }
   }
 
@@ -620,35 +667,11 @@ export class Share {
     const action = body.actions?.[0]
     if (!action || !['perm_allow', 'perm_deny'].includes(action.action_id)) return
     const user = body.user?.id
-    if (user !== this.hostUser) {
-      await this.slack
-        .call('chat.postEphemeral', {
-          channel: this.channel,
-          user,
-          thread_ts: this.threadTs,
-          text: `Only <@${this.hostUser}> can approve tool use in this session.`,
-        })
-        .catch(() => {})
-      return
-    }
+    const ephemeral = (text: string) =>
+      this.slack.call('chat.postEphemeral', { channel: this.channel, user, thread_ts: this.threadTs, text }).catch(() => {})
+    if (user !== this.hostUser) return void (await ephemeral(`Only <@${this.hostUser}> can approve tool use in this session.`))
     const ok = await this.answerPerm(action.value, action.action_id === 'perm_allow', user)
-    if (!ok) {
-      // Already answered elsewhere; make sure the buttons go away.
-      const ts = body.message?.ts
-      if (ts) {
-        await this.slack
-          .call('chat.update', {
-            channel: this.channel,
-            ts,
-            text: 'Already answered',
-            blocks: [
-              ...(body.message.blocks ?? []).filter((b: any) => b.type === 'section'),
-              { type: 'context', elements: [{ type: 'mrkdwn', text: '☑️ Already answered' }] },
-            ],
-          })
-          .catch(() => {})
-      }
-    }
+    if (!ok) await ephemeral('That request was already answered.')
   }
 
   private async onMessage(ev: any) {

@@ -5,7 +5,8 @@
 // and listens on a unix socket; events for someone else's thread get forwarded
 // to the owner.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { randomBytes, timingSafeEqual } from 'crypto'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { connect, createServer, type Server } from 'net'
@@ -16,6 +17,8 @@ interface PeerFile {
   pid: number
   sock: string
   threads: string[]
+  /** Shared secret a forwarder must present. The registry lives in the user's 0700 state dir. */
+  token: string
 }
 
 /** "channel:thread_ts" for an inbound event, or undefined if it isn't about a thread. */
@@ -51,6 +54,7 @@ export class Peers {
   private sockPath: string
   private server: Server | null = null
   private threads = new Set<string>()
+  private token = randomBytes(24).toString('hex')
 
   constructor(
     stateDir: string,
@@ -59,8 +63,10 @@ export class Peers {
     this.dir = join(stateDir, 'peers')
     this.file = join(this.dir, `${process.pid}.json`)
     // Unix socket paths max out around 104 bytes on macOS, and the state dir can be
-    // deep (CLAUDE_CONFIG_DIR), so sockets live in a short per-user dir under /tmp.
-    this.sockDir = join(process.platform === 'win32' ? tmpdir() : '/tmp', `claude-mp-${process.getuid?.() ?? 'u'}`)
+    // deep (CLAUDE_CONFIG_DIR), so sockets live in a short per-user temp dir. (On
+    // macOS tmpdir() is already per-user; elsewhere it may be a shared /tmp, so
+    // listen() checks we own the directory and nobody else can get in.)
+    this.sockDir = join(tmpdir(), `claude-mp-${process.getuid?.() ?? 'u'}`)
     this.sockPath = join(this.sockDir, `${process.pid}.sock`)
   }
 
@@ -87,13 +93,17 @@ export class Peers {
 
   private write() {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-    const data: PeerFile = { pid: process.pid, sock: this.sockPath, threads: [...this.threads] }
+    const data: PeerFile = { pid: process.pid, sock: this.sockPath, threads: [...this.threads], token: this.token }
     writeFileSync(this.file, JSON.stringify(data), { mode: 0o600 })
   }
 
   private listen(): Promise<void> {
     if (this.server) return Promise.resolve()
     mkdirSync(this.sockDir, { recursive: true, mode: 0o700 })
+    const st = lstatSync(this.sockDir)
+    if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0) {
+      return Promise.reject(new Error(`refusing to use ${this.sockDir}: not a private directory owned by this user`))
+    }
     try {
       rmSync(this.sockPath, { force: true })
     } catch {}
@@ -107,7 +117,15 @@ export class Peers {
             const line = buf.slice(0, i)
             buf = buf.slice(i + 1)
             try {
-              this.onForwarded(JSON.parse(line))
+              const msg = JSON.parse(line)
+              const given = Buffer.from(String(msg.token ?? ''))
+              const mine = Buffer.from(this.token)
+              if (given.length !== mine.length || !timingSafeEqual(given, mine)) {
+                log('dropped a forwarded event with a bad token')
+                conn.destroy()
+                return
+              }
+              this.onForwarded({ type: msg.type, body: msg.body })
             } catch (err) {
               log('bad forwarded event', err)
             }
@@ -117,6 +135,9 @@ export class Peers {
       })
       server.on('error', reject)
       server.listen(this.sockPath, () => {
+        try {
+          chmodSync(this.sockPath, 0o600)
+        } catch {}
         this.server = server
         resolve()
       })
@@ -149,7 +170,7 @@ export class Peers {
       try {
         await new Promise<void>((resolve, reject) => {
           const c = connect(peer.sock, () => {
-            c.end(JSON.stringify({ type: e.type, body: e.body }) + '\n', () => resolve())
+            c.end(JSON.stringify({ token: peer.token, type: e.type, body: e.body }) + '\n', () => resolve())
           })
           c.on('error', reject)
         })

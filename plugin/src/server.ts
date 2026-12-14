@@ -183,7 +183,10 @@ const TOOLS = [
   },
 ]
 
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
+// hook_event is only for the plugin's own mcp_tool hooks, which can call it without it
+// being listed. Keeping it out of the list means Claude can't be talked into calling it
+// (e.g. to post a fake "host typed in the terminal" message).
+mcp.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS.filter(t => t.name !== 'hook_event') }))
 
 const text = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) })
 

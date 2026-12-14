@@ -12,6 +12,7 @@ export interface SlackCaller {
 
 export type Chunk =
   | { type: 'markdown_text'; text: string }
+  | { type: 'blocks'; blocks: any[] }
   | {
       type: 'task_update'
       id: string
@@ -33,6 +34,7 @@ export const LIMITS = {
   maxAgeMs: 9 * 60 * 1000,
   maxChars: 11_000,
   maxTasks: 45,
+  maxBlocks: 45,
   chunkText: 3_000,
   /** Max chunks per Slack call. */
   batchChunks: 20,
@@ -53,6 +55,8 @@ export function coalesce(chunks: Chunk[]): Chunk[] {
       }
       taskAt.set(c.id, out.length)
       out.push(c)
+    } else if (c.type === 'blocks') {
+      out.push(c)
     } else {
       const prev = out[out.length - 1]
       if (prev?.type === 'markdown_text' && prev.text.length + c.text.length <= LIMITS.chunkText) {
@@ -68,6 +72,7 @@ interface StreamState {
   startedAt: number
   chars: number
   taskIds: Set<string>
+  blockIds: Set<string>
 }
 
 interface OpenTask {
@@ -107,6 +112,7 @@ export class ThreadMirror {
   private flushTimer: ReturnType<typeof setTimeout> | null = null
 
   private push(...chunks: Chunk[]) {
+    if (this.closed) return
     this.buf.push(...chunks)
     if (!this.flushTimer) {
       this.flushTimer = setTimeout(() => {
@@ -153,6 +159,7 @@ export class ThreadMirror {
    * belongs in the middle of a running tool call.
    */
   post(text: string, extra: Record<string, unknown> = {}, opts: { keepStream?: boolean } = {}): Promise<any> {
+    if (this.closed) return Promise.resolve(undefined)
     let result: any
     this.sendLater()
     return this.enqueue(async () => {
@@ -170,7 +177,7 @@ export class ThreadMirror {
 
   /** Show "is working…" under the thread while Claude thinks. Cleared by Slack when we reply. */
   working(status = 'is working…'): Promise<void> {
-    if (this.statusSet) return Promise.resolve()
+    if (this.statusSet || this.closed) return Promise.resolve()
     this.statusSet = true
     return this.enqueue(async () => {
       await this.slack
@@ -258,22 +265,43 @@ export class ThreadMirror {
   private needsRollover(s: StreamState, chunks: Chunk[]): boolean {
     let chars = 0
     let newTasks = 0
+    let newBlocks = 0
     for (const c of chunks) {
       if (c.type === 'markdown_text') chars += c.text.length
+      else if (c.type === 'blocks') newBlocks += c.blocks.filter(b => !s.blockIds.has(b.block_id)).length
       else if (!s.taskIds.has(c.id)) newTasks++
     }
+    // A chunk that only replaces blocks already in this message must go to this message.
+    if (!chars && !newTasks && !newBlocks) return false
     return (
       this.now() - s.startedAt > LIMITS.maxAgeMs ||
       s.chars + chars > LIMITS.maxChars ||
-      s.taskIds.size + newTasks > LIMITS.maxTasks
+      s.taskIds.size + newTasks > LIMITS.maxTasks ||
+      s.blockIds.size + newBlocks > LIMITS.maxBlocks
     )
   }
 
   private track(s: StreamState, chunks: Chunk[]) {
     for (const c of chunks) {
       if (c.type === 'markdown_text') s.chars += c.text.length
+      else if (c.type === 'blocks') for (const b of c.blocks) s.blockIds.add(b.block_id)
       else s.taskIds.add(c.id)
     }
+  }
+
+  /** Whether output is streaming (so blocks can be placed inline and replaced later). */
+  get streaming(): boolean {
+    return !this.fallback
+  }
+
+  /** The streamed message currently holding a block, if it's still open. */
+  holds(blockId: string): boolean {
+    return !!this.stream?.blockIds.has(blockId)
+  }
+
+  /** Add Block Kit blocks inline in the stream; sending blocks with existing block_ids replaces them. */
+  blocks(blocks: any[]) {
+    this.push({ type: 'blocks', blocks })
   }
 
   private async append(chunks: Chunk[], retried = false): Promise<void> {
@@ -295,7 +323,7 @@ export class ThreadMirror {
           task_display_mode: 'timeline',
           chunks,
         })
-        this.stream = { ts: res.ts, startedAt: this.now(), chars: 0, taskIds: new Set() }
+        this.stream = { ts: res.ts, startedAt: this.now(), chars: 0, taskIds: new Set(), blockIds: new Set() }
         this.track(this.stream, chunks)
         return
       }
@@ -323,6 +351,7 @@ export class ThreadMirror {
     const lines: string[] = []
     for (const c of chunks) {
       if (c.type === 'markdown_text') lines.push(c.text)
+      else if (c.type === 'blocks') continue
       else if (c.status === 'complete') lines.push(`✓ ${c.title}`)
       else if (c.status === 'error') lines.push(`✗ ${c.title}`)
     }
