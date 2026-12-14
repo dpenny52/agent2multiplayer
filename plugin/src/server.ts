@@ -168,6 +168,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   }
 })
 
+mcp.oninitialized = () => log('mcp initialized', { client: mcp.getClientVersion(), caps: mcp.getClientCapabilities() })
 await mcp.connect(new StdioServerTransport())
 log('mcp connected')
 

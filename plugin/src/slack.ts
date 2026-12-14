@@ -2,7 +2,7 @@
 // by default, which would corrupt the MCP stdio transport, so they get our logger.
 
 import { WebClient, LogLevel, type Logger } from '@slack/web-api'
-import { SocketModeClient } from '@slack/socket-mode'
+import { SocketMode, type Envelope } from './socket.ts'
 import { log } from './log.ts'
 
 function makeLogger(name: string): Logger {
@@ -25,7 +25,6 @@ function makeLogger(name: string): Logger {
 export interface SlackEvent {
   type: string // events_api | interactive | ...
   body: any
-  ack: (response?: any) => Promise<void>
 }
 
 export interface SlackUser {
@@ -39,7 +38,7 @@ export interface SlackUser {
 
 export class SlackClient {
   readonly web: WebClient
-  private socket: SocketModeClient | null = null
+  private socket: SocketMode | null = null
   private userCache = new Map<string, SlackUser>()
   private allUsers: SlackUser[] | null = null
   private identity: { userId: string; teamId: string; botId?: string; url?: string } | null = null
@@ -63,32 +62,23 @@ export class SlackClient {
     return this.identity
   }
 
-  /** Open the Socket Mode connection (idempotent). */
+  /** Open the Socket Mode connection (idempotent). Envelopes are acked before the handler runs. */
   async connect(onEvent: (e: SlackEvent) => void | Promise<void>) {
     if (this.socket) return
-    const socket = new SocketModeClient({ appToken: this.appToken, logger: makeLogger('socket-mode') })
-    socket.on('slack_event', async (e: SlackEvent) => {
-      try {
-        await e.ack()
-      } catch (err) {
-        log('ack failed', err)
-      }
-      try {
-        await onEvent(e)
-      } catch (err) {
-        log('event handler failed', err)
-      }
-    })
-    socket.on('connected', () => log('socket mode connected'))
-    socket.on('disconnected', () => log('socket mode disconnected'))
+    const socket = new SocketMode(this.appToken, (env: Envelope) => onEvent({ type: env.type, body: env.payload }))
     this.socket = socket
-    await socket.start()
+    try {
+      await socket.start()
+    } catch (err) {
+      this.socket = null
+      throw err
+    }
   }
 
   async disconnect() {
     const s = this.socket
     this.socket = null
-    if (s) await s.disconnect().catch(() => {})
+    if (s) await s.stop()
   }
 
   private toUser(u: any): SlackUser {

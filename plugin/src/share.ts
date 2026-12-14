@@ -2,7 +2,7 @@
 // people), inbound routing (Slack → Claude), and outbound mirroring (hooks → Slack).
 
 import { spawnSync } from 'child_process'
-import { homedir } from 'os'
+import { basename } from 'path'
 import { log } from './log.ts'
 import type { Config } from './config.ts'
 import { SlackClient, label, type SlackEvent } from './slack.ts'
@@ -74,6 +74,8 @@ export class Share {
   private seen = new Set<string>()
   private warned = new Set<string>()
   private pendingPerms = new Map<string, PendingPerm>()
+  /** Slack messages delivered to Claude and still waiting for a reply (👀 → ✅ when the turn ends). */
+  private receipts: string[] = []
   /** tool_use_id → tool name, so PostToolUse can find the task title. */
   private toolNames = new Map<string, string>()
 
@@ -192,8 +194,7 @@ export class Share {
   }
 
   private rootBlocks(endedReason?: string): any[] {
-    const home = homedir()
-    const cwd = this.deps.cwd.startsWith(home) ? '~' + this.deps.cwd.slice(home.length) : this.deps.cwd
+    const cwd = basename(this.deps.cwd) || this.deps.cwd
     const branch = gitBranch(this.deps.cwd)
     const people = [this.hostUser, ...this.participants].map(id => `<@${id}>`).join('  ')
     const blocks: any[] = [
@@ -265,13 +266,17 @@ export class Share {
     }
     const toolName = s('tool_name') ?? ''
     const toolId = s('tool_use_id') ?? `${toolName}-${Date.now()}`
-    log('hook', event, toolName, toolId)
+    log('hook', event, toolName, toolId, { ti: typeof args.tool_input, tiv: String(JSON.stringify(args.tool_input)).slice(0, 120), tr: String(JSON.stringify(args.tool_response)).slice(0, 120), lam: String(args.last_assistant_message).slice(0, 80), prompt: String(args.prompt).slice(0, 60) })
 
     switch (event) {
       case 'UserPromptSubmit': {
         const prompt = s('prompt')?.trim()
         if (!prompt) return
-        if (prompt.startsWith('<channel')) return // a Slack message; already visible in the thread
+        if (prompt.startsWith('<channel')) {
+          // A Slack message starting a turn; it's already visible in the thread.
+          this.tail?.readNewAssistantText()
+          return
+        }
         if (/^\/(multiplayer:)?(un)?share\b/.test(prompt)) return
         this.suppressTurn = false
         this.tail?.readNewAssistantText() // drop leftovers from before this turn
@@ -311,13 +316,26 @@ export class Share {
         if (this.suppressTurn) {
           this.suppressTurn = false
           this.tail?.readNewAssistantText()
+          this.mirror.ignoreText(s('last_assistant_message'))
           return
         }
         this.flushText()
         this.mirror.turnEnd(s('last_assistant_message'))
         this.resolveStalePerms()
+        this.markAnswered()
         return
       }
+    }
+  }
+
+  /** Claude finished a turn: flip 👀 to ✅ on the Slack messages it was answering. */
+  private markAnswered() {
+    const done = this.receipts.splice(0)
+    for (const ts of done) {
+      void (async () => {
+        await this.slack.call('reactions.remove', { channel: this.channel, timestamp: ts, name: 'eyes' }).catch(() => {})
+        await this.slack.call('reactions.add', { channel: this.channel, timestamp: ts, name: 'white_check_mark' }).catch(() => {})
+      })()
     }
   }
 
@@ -492,6 +510,7 @@ export class Share {
     if (!content) return
 
     await this.slack.call('reactions.add', { channel: this.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {})
+    this.receipts.push(ev.ts)
     this.suppressTurn = false
     this.mirror.working()
     await this.deps.deliver(content, { user: name, user_id: user, ts: ev.ts })

@@ -149,6 +149,12 @@ export class ThreadMirror {
     })
   }
 
+  /** Never stream this text (e.g. the /share turn's reply, which can surface late from the transcript). */
+  ignoreText(markdown?: string) {
+    const t = markdown?.trim()
+    if (t) this.sentTexts.add(t)
+  }
+
   /** Turn finished: send the final text (unless already streamed) and close the stream. */
   turnEnd(finalText?: string): Promise<void> {
     const p = finalText ? this.text(finalText) : Promise.resolve()
@@ -160,7 +166,10 @@ export class ThreadMirror {
         }
         this.openTasks.clear()
         await this.endStream()
+        // The transcript can lag behind Stop, so this turn's final text may still
+        // show up on the next read; keep it in the dedupe set for one more turn.
         this.sentTexts.clear()
+        if (finalText?.trim()) this.sentTexts.add(finalText.trim())
         this.statusSet = false
       }),
     )
