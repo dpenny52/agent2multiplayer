@@ -159,3 +159,11 @@ export function splitMarkdown(text: string, max: number): string[] {
   if (rest) out.push(rest)
   return out
 }
+
+/**
+ * Slack text is delivered to Claude inside a <channel …> tag. Defang anything that
+ * looks like that tag so a participant can't fake a message from someone else.
+ */
+export function defangTags(text: string): string {
+  return text.replace(/<(\/?)(channel|system|command|agent-message|task-notification)\b/gi, '‹$1$2')
+}

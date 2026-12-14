@@ -11,7 +11,7 @@ import { SlackClient, label, type SlackEvent } from './slack.ts'
 import { ThreadMirror } from './mirror.ts'
 import { TranscriptTail } from './transcript.ts'
 import { LAUNCH_COMMAND } from './launch.ts'
-import { clip, describeResult, describeTool, mentionedUsers, parseMaybeJson, resolveMentions } from './format.ts'
+import { clip, defangTags, describeResult, describeTool, mentionedUsers, parseMaybeJson, resolveMentions } from './format.ts'
 
 export const SERVER_INSTRUCTIONS = [
   'This plugin ("multiplayer") can share this Claude Code session into a Slack thread so the host\'s teammates can collaborate in it.',
@@ -749,7 +749,7 @@ export class Share {
     const sender = await this.slack.user(user)
     const name = sender ? label(sender) : user
     text = text.replace(new RegExp(`<@${this.botUserId}(\\|[^>]*)?>\\s*`, 'g'), '')
-    let content = resolveMentions(text, id => this.slack.cachedName(id)).trim()
+    let content = defangTags(resolveMentions(text, id => this.slack.cachedName(id))).trim()
     const attached = await this.saveAttachments(ev.files ?? [], ev.ts)
     if (attached.length) content += (content ? '\n' : '') + attached.join('\n')
     if (!content) return
