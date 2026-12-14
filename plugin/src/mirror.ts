@@ -34,6 +34,33 @@ export const LIMITS = {
   maxChars: 11_000,
   maxTasks: 45,
   chunkText: 3_000,
+  /** Max chunks per Slack call. */
+  batchChunks: 20,
+  /** How long to gather chunks before sending them together. */
+  coalesceMs: 250,
+}
+
+/** Merge a batch: later updates to a task replace earlier ones in place; adjacent text joins up. */
+export function coalesce(chunks: Chunk[]): Chunk[] {
+  const out: Chunk[] = []
+  const taskAt = new Map<string, number>()
+  for (const c of chunks) {
+    if (c.type === 'task_update') {
+      const i = taskAt.get(c.id)
+      if (i !== undefined) {
+        out[i] = { ...(out[i] as typeof c), ...c }
+        continue
+      }
+      taskAt.set(c.id, out.length)
+      out.push(c)
+    } else {
+      const prev = out[out.length - 1]
+      if (prev?.type === 'markdown_text' && prev.text.length + c.text.length <= LIMITS.chunkText) {
+        out[out.length - 1] = { type: 'markdown_text', text: prev.text + c.text }
+      } else out.push(c)
+    }
+  }
+  return out
 }
 
 interface StreamState {
@@ -73,9 +100,48 @@ export class ThreadMirror {
     return next.then(() => undefined)
   }
 
-  /** Resolves when everything queued so far has been sent. */
+  // Chunks are buffered briefly and sent in batches: a burst of quick tool calls
+  // would otherwise blow through chat.appendStream's rate limit. Batches are taken
+  // synchronously at call time, so ordering against post()/turnEnd() is preserved.
+  private buf: Chunk[] = []
+  private flushTimer: ReturnType<typeof setTimeout> | null = null
+
+  private push(...chunks: Chunk[]) {
+    this.buf.push(...chunks)
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null
+        this.sendLater()
+      }, LIMITS.coalesceMs)
+    }
+  }
+
+  /** Take what's buffered now and queue it to be sent. */
+  private sendLater(): Promise<void> {
+    const batch = coalesce(this.buf.splice(0))
+    if (!batch.length) return this.queue.then(() => undefined)
+    return this.enqueue(() => this.sendChunks(batch))
+  }
+
+  private async sendChunks(chunks: Chunk[]) {
+    let slice: Chunk[] = []
+    let chars = 0
+    for (const c of chunks) {
+      const len = c.type === 'markdown_text' ? c.text.length : 0
+      if (slice.length && (slice.length >= LIMITS.batchChunks || chars + len > LIMITS.chunkText)) {
+        await this.append(slice)
+        slice = []
+        chars = 0
+      }
+      slice.push(c)
+      chars += len
+    }
+    if (slice.length) await this.append(slice)
+  }
+
+  /** Resolves when everything so far (including anything buffered) has been sent. */
   flush(): Promise<void> {
-    return this.queue.then(() => undefined)
+    return this.sendLater()
   }
 
   // ---- public event API (all fire-and-forget, ordered) ----
@@ -88,6 +154,7 @@ export class ThreadMirror {
    */
   post(text: string, extra: Record<string, unknown> = {}, opts: { keepStream?: boolean } = {}): Promise<any> {
     let result: any
+    this.sendLater()
     return this.enqueue(async () => {
       if (!opts.keepStream) await this.endStream()
       result = await this.slack.call('chat.postMessage', {
@@ -103,9 +170,9 @@ export class ThreadMirror {
 
   /** Show "is working…" under the thread while Claude thinks. Cleared by Slack when we reply. */
   working(status = 'is working…'): Promise<void> {
+    if (this.statusSet) return Promise.resolve()
+    this.statusSet = true
     return this.enqueue(async () => {
-      if (this.statusSet) return
-      this.statusSet = true
       await this.slack
         .call('assistant.threads.setStatus', {
           channel_id: this.target.channel,
@@ -116,41 +183,30 @@ export class ThreadMirror {
     })
   }
 
-  text(markdown: string): Promise<void> {
+  text(markdown: string) {
     const t = markdown.trim()
-    if (!t) return Promise.resolve()
-    return this.enqueue(async () => {
-      if (this.sentTexts.has(t)) return
-      this.sentTexts.add(t)
-      for (const piece of splitMarkdown(t + '\n', LIMITS.chunkText)) {
-        await this.append([{ type: 'markdown_text', text: piece }])
-      }
-    })
+    if (!t || this.sentTexts.has(t)) return
+    this.sentTexts.add(t)
+    for (const piece of splitMarkdown(t + '\n', LIMITS.chunkText)) this.push({ type: 'markdown_text', text: piece })
   }
 
-  toolStart(id: string, title: string, details?: string): Promise<void> {
-    return this.enqueue(async () => {
-      this.openTasks.set(id, { title, details })
-      await this.append([{ type: 'task_update', id, title, status: 'in_progress', ...(details ? { details } : {}) }])
-    })
+  toolStart(id: string, title: string, details?: string) {
+    this.openTasks.set(id, { title, details })
+    this.push({ type: 'task_update', id, title, status: 'in_progress', ...(details ? { details } : {}) })
   }
 
-  toolEnd(id: string, ok: boolean, output?: string, fallbackTitle?: string): Promise<void> {
-    return this.enqueue(async () => {
-      const task = this.openTasks.get(id)
-      this.openTasks.delete(id)
-      const title = task?.title ?? fallbackTitle
-      if (!title) return
-      await this.append([
-        {
-          type: 'task_update',
-          id,
-          title,
-          status: ok ? 'complete' : 'error',
-          ...(task?.details ? { details: task.details } : {}),
-          ...(output ? { output } : {}),
-        },
-      ])
+  toolEnd(id: string, ok: boolean, output?: string, fallbackTitle?: string) {
+    const task = this.openTasks.get(id)
+    this.openTasks.delete(id)
+    const title = task?.title ?? fallbackTitle
+    if (!title) return
+    this.push({
+      type: 'task_update',
+      id,
+      title,
+      status: ok ? 'complete' : 'error',
+      ...(task?.details ? { details: task.details } : {}),
+      ...(output ? { output } : {}),
     })
   }
 
@@ -162,26 +218,24 @@ export class ThreadMirror {
 
   /** Turn finished: send the final text (unless already streamed) and close the stream. */
   turnEnd(finalText?: string): Promise<void> {
-    const p = finalText ? this.text(finalText) : Promise.resolve()
-    return p.then(() =>
-      this.enqueue(async () => {
-        // Anything still open didn't report back (interrupted, denied…). Close it out.
-        for (const [id, task] of this.openTasks) {
-          await this.append([{ type: 'task_update', id, title: task.title, status: 'error', output: 'Did not finish' }])
-        }
-        this.openTasks.clear()
-        await this.endStream()
-        // The transcript can lag behind Stop, so this turn's final text may still
-        // show up on the next read; keep it in the dedupe set for one more turn.
-        this.sentTexts.clear()
-        if (finalText?.trim()) this.sentTexts.add(finalText.trim())
-        this.statusSet = false
-      }),
-    )
+    if (finalText) this.text(finalText)
+    // Anything still open didn't report back (interrupted, denied…). Close it out.
+    for (const [id, task] of this.openTasks) {
+      this.push({ type: 'task_update', id, title: task.title, status: 'error', output: 'Did not finish' })
+    }
+    this.openTasks.clear()
+    // The transcript can lag behind Stop, so this turn's final text may still show
+    // up on the next read; keep it in the dedupe set for one more turn.
+    this.sentTexts.clear()
+    if (finalText?.trim()) this.sentTexts.add(finalText.trim())
+    this.statusSet = false
+    this.sendLater()
+    return this.enqueue(() => this.endStream())
   }
 
   /** Stop any stream, e.g. on shutdown. */
   close(): Promise<void> {
+    this.sendLater()
     return this.enqueue(async () => {
       await this.endStream()
       this.closed = true

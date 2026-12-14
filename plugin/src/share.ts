@@ -326,7 +326,19 @@ export class Share {
   /** Hook events are handled strictly in order, even when one has to wait on the transcript. */
   private hookQueue: Promise<void> = Promise.resolve()
 
+  /** When the last tool hook arrived (not when it was processed). */
+  private lastToolHookAt = 0
+
   onHook(args: Record<string, unknown>) {
+    const now = Date.now()
+    const ev = args.event
+    log('hook', ev, typeof args.tool_name === 'string' ? args.tool_name : '')
+    if (ev === 'PreToolUse') {
+      // Tool calls arriving right after another tool event come from the same assistant
+      // message, so there can't be any text between them worth waiting for.
+      args.__sameBatch = now - this.lastToolHookAt < 400
+    }
+    if (ev === 'PreToolUse' || ev === 'PostToolUse' || ev === 'PostToolUseFailure') this.lastToolHookAt = now
     this.hookQueue = this.hookQueue.then(() => this.handleHook(args)).catch(err => log('hook handling failed', err))
   }
 
@@ -336,7 +348,7 @@ export class Share {
    * shows up, flushing any text before it, so the thread reads in the right order.
    */
   private async catchUpTo(toolUseId: string) {
-    const deadline = Date.now() + 2000
+    const deadline = Date.now() + 1000
     while (this.tail && !this.tail.seenToolUses.has(toolUseId) && Date.now() < deadline) {
       this.flushText()
       if (this.tail.seenToolUses.has(toolUseId)) break
@@ -358,7 +370,6 @@ export class Share {
     }
     const toolName = s('tool_name') ?? ''
     const toolId = s('tool_use_id') ?? `${toolName}-${Date.now()}`
-    log('hook', event, toolName, toolId)
 
     switch (event) {
       case 'UserPromptSubmit': {
@@ -392,7 +403,7 @@ export class Share {
         if (this.suppressTurn || this.isOwnTool(toolName)) return
         this.beginTurn()
         const sub = !!s('agent_id') // a subagent's tool call: never in the main transcript
-        if (s('tool_use_id') && !sub) await this.catchUpTo(toolId)
+        if (s('tool_use_id') && !sub && !args.__sameBatch) await this.catchUpTo(toolId)
         else this.flushText()
         const input = parseMaybeJson(args.tool_input)
         const t = describeTool(toolName, input, this.deps.cwd)

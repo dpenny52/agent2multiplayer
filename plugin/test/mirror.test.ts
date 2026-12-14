@@ -13,26 +13,45 @@ beforeEach(() => {
   m = new ThreadMirror(slack, target, () => now)
 })
 
+const allChunks = () => slack.calls.flatMap(c => c.args.chunks ?? [])
+
 test('a turn streams task cards and text into one message, then stops the stream', async () => {
   m.toolStart('a', 'Read x.ts')
+  await m.flush()
   m.text('Looking good.')
   m.toolEnd('a', true, 'ok')
   await m.turnEnd('All done.')
-  expect(slack.methods()).toEqual(['chat.startStream', 'chat.appendStream', 'chat.appendStream', 'chat.appendStream', 'chat.stopStream'])
+  expect(slack.methods()).toEqual(['chat.startStream', 'chat.appendStream', 'chat.stopStream'])
   const start = slack.of('chat.startStream')[0]
   expect(start.thread_ts).toBe('1.0')
   expect(start.recipient_user_id).toBe('UHOST')
   expect(start.chunks[0]).toMatchObject({ type: 'task_update', id: 'a', status: 'in_progress' })
-  const appends = slack.of('chat.appendStream')
-  expect(appends[1].chunks[0]).toMatchObject({ type: 'task_update', id: 'a', status: 'complete', output: 'ok' })
-  expect(appends[2].chunks[0].text).toContain('All done.')
+  const [append] = slack.of('chat.appendStream')
+  expect(append.chunks).toEqual([
+    { type: 'markdown_text', text: 'Looking good.\n' },
+    expect.objectContaining({ type: 'task_update', id: 'a', status: 'complete', output: 'ok' }),
+    { type: 'markdown_text', text: 'All done.\n' },
+  ])
+})
+
+test('bursts of events are batched into few Slack calls, keeping the latest state per task', async () => {
+  for (let i = 0; i < 30; i++) {
+    m.toolStart(`t${i}`, `Read file ${i}`)
+    m.toolEnd(`t${i}`, true)
+  }
+  await m.turnEnd('done')
+  const streamCalls = slack.calls.filter(c => c.method === 'chat.startStream' || c.method === 'chat.appendStream')
+  expect(streamCalls.length).toBeLessThanOrEqual(3)
+  const tasks = allChunks().filter((c: any) => c.type === 'task_update')
+  expect(tasks).toHaveLength(30)
+  expect(tasks.every((t: any) => t.status === 'complete')).toBe(true)
 })
 
 test("the final message isn't repeated if it was already streamed from the transcript", async () => {
   m.text('Same words')
   await m.turnEnd('Same words')
-  const texts = slack.calls.flatMap(c => c.args.chunks ?? []).filter((c: any) => c.type === 'markdown_text')
-  expect(texts).toHaveLength(1)
+  const texts = allChunks().filter((c: any) => c.type === 'markdown_text')
+  expect(texts.map((t: any) => t.text)).toEqual(['Same words\n'])
 })
 
 test("last turn's final text is ignored if the lagging transcript surfaces it next turn", async () => {
@@ -95,14 +114,15 @@ test('falls back to plain messages when streaming is unavailable', async () => {
   m.text('Tests pass')
   await m.turnEnd()
   const posts = slack.of('chat.postMessage').map(p => p.text)
-  expect(posts).toEqual(['✓ Run tests', 'Tests pass'])
+  expect(posts).toEqual(['✓ Run tests\nTests pass'])
 })
 
 test('unfinished tool calls are closed out as errors when the turn ends', async () => {
   m.toolStart('a', 'Long thing')
+  await m.flush()
   await m.turnEnd()
-  const last = slack.of('chat.appendStream').at(-1)
-  expect(last.chunks[0]).toMatchObject({ id: 'a', status: 'error' })
+  const last = allChunks().at(-1)
+  expect(last).toMatchObject({ id: 'a', status: 'error', output: 'Did not finish' })
 })
 
 test('post() closes the stream first, unless keepStream is set', async () => {
@@ -118,7 +138,7 @@ test('post() closes the stream first, unless keepStream is set', async () => {
 test('long text is split into multiple chunks', async () => {
   m.text('para one. '.repeat(500))
   await m.flush()
-  const chunks = slack.calls.flatMap(c => c.args.chunks ?? [])
+  const chunks = allChunks()
   expect(chunks.length).toBeGreaterThan(1)
   for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(LIMITS.chunkText + 1)
 })
