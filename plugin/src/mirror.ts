@@ -342,6 +342,14 @@ export class ThreadMirror {
     return !!this.stream?.blockIds.has(blockId)
   }
 
+  /** block_id → ts of the plain message it was posted in (fallback mode). */
+  private postedBlocks = new Map<string, string>()
+
+  /** If a block went out as its own message (no streaming), that message's ts. */
+  postedMessageFor(blockId: string): string | undefined {
+    return this.postedBlocks.get(blockId)
+  }
+
   /** Add Block Kit blocks inline in the stream; sending blocks with existing block_ids replaces them. */
   blocks(blocks: any[]) {
     this.push({ type: 'blocks', blocks })
@@ -389,8 +397,10 @@ export class ThreadMirror {
           .map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
         return this.append([...reopen, ...chunks], true)
       }
-      if (['unknown_method', 'not_allowed_token_type', 'method_deprecated', 'invalid_arguments', 'missing_scope'].includes(code)) {
-        log('streaming unavailable, falling back to plain messages:', code)
+      if (err?.data?.error) {
+        // Any other Slack API error (streaming not available, recipient gone, …):
+        // don't lose the content, switch to plain messages for the rest of the share.
+        log('streaming failed, falling back to plain messages:', code)
         this.fallback = true
         this.stream = null
         return this.appendFallback(chunks)
@@ -399,23 +409,38 @@ export class ThreadMirror {
     }
   }
 
-  /** Without streaming: text goes out as messages; only finished tool calls get a one-liner. */
+  /**
+   * Without streaming: text goes out as messages, finished tool calls get a one-liner,
+   * and Block Kit content (approval prompts) gets its own message.
+   */
   private async appendFallback(chunks: Chunk[]): Promise<void> {
-    const lines: string[] = []
+    let lines: string[] = []
+    const send = async () => {
+      const text = lines.join('\n').trim()
+      lines = []
+      if (!text) return
+      await this.slack.call('chat.postMessage', {
+        channel: this.target.channel,
+        thread_ts: this.target.threadTs,
+        text,
+        blocks: [{ type: 'markdown', text }],
+        unfurl_links: false,
+      })
+    }
     for (const c of chunks) {
       if (c.type === 'markdown_text') lines.push(c.text)
-      else if (c.type === 'blocks') continue
-      else if (c.status === 'complete') lines.push(`✓ ${c.title}`)
+      else if (c.type === 'blocks') {
+        await send()
+        const res = await this.slack.call('chat.postMessage', {
+          channel: this.target.channel,
+          thread_ts: this.target.threadTs,
+          text: 'Claude needs a decision',
+          blocks: c.blocks,
+        })
+        for (const b of c.blocks) if (b.block_id && res?.ts) this.postedBlocks.set(b.block_id, res.ts)
+      } else if (c.status === 'complete') lines.push(`✓ ${c.title}`)
       else if (c.status === 'error') lines.push(`✗ ${c.title}`)
     }
-    const text = lines.join('\n').trim()
-    if (!text) return
-    await this.slack.call('chat.postMessage', {
-      channel: this.target.channel,
-      thread_ts: this.target.threadTs,
-      text,
-      blocks: [{ type: 'markdown', text }],
-      unfurl_links: false,
-    })
+    await send()
   }
 }

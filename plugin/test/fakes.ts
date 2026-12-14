@@ -50,7 +50,9 @@ export class FakeSlackClient extends FakeSlackApi {
   }
   async resolveUser(ref: string) {
     const q = ref.replace(/^@/, '').toLowerCase()
-    return Object.values(USERS).find((u: any) => u.id === ref || u.name === q || u.displayName.toLowerCase() === q)
+    return Object.values(USERS).find(
+      (u: any) => u.id === ref || u.name === q || u.displayName.toLowerCase() === q || u.realName.toLowerCase() === q,
+    )
   }
   async disconnect() {
     this.connected = false

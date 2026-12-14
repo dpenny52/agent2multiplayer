@@ -287,13 +287,34 @@ export class Share {
     return unresolved.length ? `Couldn't find these Slack users: ${unresolved.join(', ')}.` : ''
   }
 
+  /**
+   * Resolve people to invite. Each ref can be a handle, a display name with spaces
+   * ("Doug Penny"), an ID, or several @handles in one string ("@alice @bob").
+   */
   private async resolveInvites(refs: string[]) {
     const added: string[] = []
     const unresolved: string[] = []
-    for (const ref of refs.flatMap(r => r.split(/[\s,]+/)).filter(Boolean)) {
-      const u = await this.slack.resolveUser(ref)
+    const take = (u: any) => {
       if (u && !u.isBot && u.id !== this.hostUser) added.push(u.id)
-      else if (!u) unresolved.push(ref)
+    }
+    for (const ref of refs.flatMap(r => r.split(',')).map(r => r.trim()).filter(Boolean)) {
+      const whole = await this.slack.resolveUser(ref)
+      if (whole) {
+        take(whole)
+        continue
+      }
+      const words = ref.split(/\s+/).filter(Boolean)
+      const missing: string[] = []
+      let found = 0
+      for (const w of words) {
+        const u = await this.slack.resolveUser(w)
+        if (u) {
+          take(u)
+          found++
+        } else missing.push(w)
+      }
+      // Leftover plain words next to a match are most likely the rest of a name.
+      unresolved.push(...(found ? missing.filter(w => w.startsWith('@')) : [ref]))
     }
     return { added: [...new Set(added)], unresolved }
   }
@@ -621,8 +642,10 @@ export class Share {
     if (!p?.open) return
     p.open = false
     try {
-      if (p.ts) {
-        await this.slack.call('chat.update', { channel: this.channel, ts: p.ts, text: `${outcome}: ${p.tool}`, blocks: this.resolvedBlocks(id, p, outcome) })
+      await this.mirror.flush()
+      const ts = p.ts ?? this.mirror.postedMessageFor(`perm_${id}_q`)
+      if (ts) {
+        await this.slack.call('chat.update', { channel: this.channel, ts, text: `${outcome}: ${p.tool}`, blocks: this.resolvedBlocks(id, p, outcome) })
       } else if (this.mirror.holds(`perm_${id}_q`)) {
         this.mirror.blocks(this.resolvedBlocks(id, p, outcome))
         await this.mirror.flush()

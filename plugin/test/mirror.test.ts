@@ -174,3 +174,16 @@ test('tasks still running when Slack times a stream out are reopened in the next
   const restart = slack.of('chat.startStream')[1]
   expect(restart.chunks.map((c: any) => c.type + ':' + (c.title ?? ''))).toEqual(['task_update:Build', 'markdown_text:'])
 })
+
+test('an unexpected streaming error falls back to plain messages instead of dropping content', async () => {
+  slack.handlers['chat.startStream'] = () => {
+    throw slackError('user_not_found')
+  }
+  m.toolStart('a', 'Write notes.md')
+  m.blocks([{ type: 'actions', block_id: 'perm_x_a', elements: [] }])
+  m.text('waiting on approval')
+  await m.flush()
+  const posts = slack.of('chat.postMessage')
+  expect(posts.some(p => JSON.stringify(p.blocks).includes('perm_x_a'))).toBe(true)
+  expect(posts.some(p => p.text.includes('waiting on approval'))).toBe(true)
+})

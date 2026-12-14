@@ -299,3 +299,10 @@ test('/multiplayer:share and /multiplayer:unshare turns are not mirrored', async
   await share.mirror.flush()
   expect(slack.calls.filter(c => c.method.startsWith('chat.'))).toHaveLength(0)
 })
+
+test('invites accept full names with spaces and several handles in one string', async () => {
+  const out = await share.start({ invite: ['@Alice A', '@bob @ghost'] })
+  expect([...share.participants].sort()).toEqual(['UALICE', 'UBOB'])
+  expect(out).toContain('@ghost')
+  expect(out).not.toContain('Couldn\'t find these Slack users: A')
+})
