@@ -657,15 +657,19 @@ export class Share {
 
   private async renderOutcome(id: string, p: PendingPerm, outcome: string) {
     try {
+      // Decide synchronously, so a replacement for a prompt in the live stream goes out
+      // before anything queued after this call (like the end of the turn) closes it.
+      if (!p.ts && this.mirror.holds(`perm_${id}_q`)) {
+        this.mirror.blocks(this.resolvedBlocks(id, p, outcome), { sticky: false })
+        await this.mirror.flush()
+        return
+      }
       await this.mirror.flush()
       const ts = p.ts ?? this.mirror.postedMessageFor(`perm_${id}_q`)
       if (ts) {
         await this.slack.call('chat.update', { channel: this.channel, ts, text: `${outcome}: ${p.tool}`, blocks: this.resolvedBlocks(id, p, outcome) })
-      } else if (this.mirror.holds(`perm_${id}_q`)) {
-        this.mirror.blocks(this.resolvedBlocks(id, p, outcome), { sticky: false })
-        await this.mirror.flush()
       } else {
-        // The stream it was in has finished; say it on its own line instead.
+        // The message it was in has finished; say it on its own line instead.
         await this.mirror.post(`${outcome}: ${p.tool}`, {}, { keepStream: true })
       }
     } catch (err: any) {

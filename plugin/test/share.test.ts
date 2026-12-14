@@ -329,6 +329,8 @@ test('prompts still open when the turn ends are closed out', async () => {
   await tick()
   await share.mirror.flush()
   expect(JSON.stringify(streamBlocks().filter((b: any) => b.block_id === 'perm_abcde_a').at(-1))).toContain('Answered in the terminal')
+  // …inside the same message, not a stray new one.
+  expect(slack.of('chat.startStream')).toHaveLength(1)
 })
 
 test('a very long command still fits in the approval prompt', async () => {

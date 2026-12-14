@@ -352,9 +352,13 @@ export class ThreadMirror {
     return !this.fallback
   }
 
-  /** The streamed message currently holding a block, if it's still open. */
+  /** Whether the open streamed message holds a block (or will, once the buffer is sent). */
   holds(blockId: string): boolean {
-    return !!this.stream?.blockIds.has(blockId)
+    if (this.fallback) return false
+    return (
+      !!this.stream?.blockIds.has(blockId) ||
+      this.buf.some(c => c.type === 'blocks' && c.blocks.some(b => b.block_id === blockId))
+    )
   }
 
   /** block_id → ts of the plain message it was posted in (fallback mode). */
