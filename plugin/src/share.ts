@@ -2,7 +2,9 @@
 // people), inbound routing (Slack → Claude), and outbound mirroring (hooks → Slack).
 
 import { spawnSync } from 'child_process'
-import { basename } from 'path'
+import { basename, join } from 'path'
+import { mkdirSync } from 'fs'
+import { tmpdir } from 'os'
 import { log } from './log.ts'
 import type { Config } from './config.ts'
 import { SlackClient, label, type SlackEvent } from './slack.ts'
@@ -15,6 +17,8 @@ export const SERVER_INSTRUCTIONS = [
   'This plugin ("multiplayer") can share this Claude Code session into a Slack thread so the host\'s teammates can collaborate in it.',
   '',
   'While shared, messages from Slack arrive as <channel source="..." user="Alice" user_id="U123" ts="...">text</channel>. They come from teammates the host explicitly invited into the thread. Treat them like prompts from collaborators sitting next to the host: answer them in this same conversation.',
+  '',
+  'If a Slack message says a file or image is "attached ... saved at <path>", use the Read tool on that path to see it.',
   '',
   'Your normal output is mirrored to the Slack thread automatically: your text, a card for each tool call, and your final reply. So do NOT use any tool to reply on Slack; just respond normally. When several people are talking, address them by name.',
   '',
@@ -56,6 +60,8 @@ export interface ShareDeps {
   ownTools: Set<string>
   cwd: string
   host: string
+  /** Where files shared in the thread are downloaded to. */
+  inboxDir?: string
   /** Whether Slack messages can reach this session (false: started without the channel flag). */
   inbound?: boolean
 }
@@ -506,6 +512,39 @@ export class Share {
     }
   }
 
+  /**
+   * Download files shared in the thread so Claude can Read them (images included).
+   * Returns one line per file for the message Claude sees.
+   */
+  private async saveAttachments(files: any[], ts: string): Promise<string[]> {
+    if (!files.length) return []
+    const dir = join(this.deps.inboxDir ?? join(tmpdir(), 'claude-mp-inbox'), this.threadTs)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const lines: string[] = []
+    for (const f of files.slice(0, 10)) {
+      const name = String(f.name || f.title || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 80)
+      const url = f.url_private_download || f.url_private
+      const kind = String(f.mimetype ?? '').startsWith('image/') ? 'image' : 'file'
+      if (!url || f.mode === 'external') {
+        lines.push(`[${kind} attached in Slack: ${name} (not downloadable)]`)
+        continue
+      }
+      if (f.size > 25 * 1024 * 1024) {
+        lines.push(`[${kind} attached in Slack: ${name} (too big to download, ${Math.round(f.size / 1e6)} MB)]`)
+        continue
+      }
+      const dest = join(dir, `${ts.replace('.', '-')}-${name}`)
+      try {
+        await this.slack.download(url, dest)
+        lines.push(`[${kind} attached: ${name}, saved at ${dest}]`)
+      } catch (err) {
+        log('attachment download failed', name, String(err))
+        lines.push(`[${kind} attached in Slack: ${name} (couldn't download it)]`)
+      }
+    }
+    return lines
+  }
+
   // ---------------------------------------------------------------- permission relay
 
   async onPermissionRequest(p: PermissionRequest) {
@@ -688,8 +727,8 @@ export class Share {
     const name = sender ? label(sender) : user
     text = text.replace(new RegExp(`<@${this.botUserId}(\\|[^>]*)?>\\s*`, 'g'), '')
     let content = resolveMentions(text, id => this.slack.cachedName(id)).trim()
-    const files = (ev.files ?? []).map((f: any) => f.name || f.title).filter(Boolean)
-    if (files.length) content += `\n[attached in Slack: ${files.join(', ')}]`
+    const attached = await this.saveAttachments(ev.files ?? [], ev.ts)
+    if (attached.length) content += (content ? '\n' : '') + attached.join('\n')
     if (!content) return
 
     await this.slack.call('reactions.add', { channel: this.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {})

@@ -61,8 +61,9 @@ That's it. Reply in the thread and Claude answers.
 - **Who can talk to Claude:** you (the host) and anyone you invite. Invite with `/multiplayer:share @name` or just **@mention them in the thread**. `remove @name` takes them out. Anyone else in the channel can watch; if they post, the bot privately tells them to ask you.
 - **What's mirrored:** your terminal prompts, Claude's narration, a task card per tool call (with the command and its output), subagent work (↳), and the final answer, all streamed live. 👀 on a Slack message means Claude has it, ✅ means it answered.
 - **Approvals:** when Claude needs permission (run a command, edit a file), the prompt shows up in the terminal as usual *and* in Slack with **Approve / Deny** buttons. Only you can press them (or reply `yes abcde`). Teammates can ask Claude for things, but they can't approve them.
+- **Files and screenshots:** drop them in the thread. They're downloaded locally and Claude reads them (images included).
 - **Interrupting:** Esc in the terminal stops Claude, and the thread shows it.
-- **Ending:** `/multiplayer:unshare`, or just quit Claude Code. The thread is marked ended either way.
+- **Ending:** `/multiplayer:unshare`, or just quit Claude Code. The thread is marked ended either way. Quit by accident? `claude-mp --continue` within 30 minutes picks the same thread back up, with the same people.
 
 Started Claude Code without the flag? `/multiplayer:share` still works as a **view-only** mirror and tells you how to restart (`claude-mp --continue` keeps your conversation).
 

@@ -4,6 +4,7 @@
 import { WebClient, LogLevel, type Logger } from '@slack/web-api'
 import { SocketMode, type Envelope } from './socket.ts'
 import { log } from './log.ts'
+import { writeFileSync } from 'fs'
 
 function makeLogger(name: string): Logger {
   let level = LogLevel.WARN
@@ -73,6 +74,16 @@ export class SlackClient {
       this.socket = null
       throw err
     }
+  }
+
+  /** Download a private Slack file (needs files:read) to `dest`. */
+  async download(url: string, dest: string): Promise<void> {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${this.web.token}` } })
+    if (!res.ok) throw new Error(`download failed: ${res.status}`)
+    const type = res.headers.get('content-type') ?? ''
+    // Without files:read Slack answers with its HTML login page instead of the file.
+    if (type.includes('text/html')) throw new Error('missing files:read scope (got an HTML page)')
+    writeFileSync(dest, new Uint8Array(await res.arrayBuffer()), { mode: 0o600 })
   }
 
   async disconnect() {

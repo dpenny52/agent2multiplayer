@@ -24,7 +24,7 @@ import { runSetup } from './setup.ts'
 import { channelEnabled, resumedConversation } from './launch.ts'
 import { Share, SERVER_INSTRUCTIONS, type PermissionRequest, type ShareRecord } from './share.ts'
 import { createHash } from 'crypto'
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
+import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 
 setLogFile(LOG_FILE)
@@ -94,6 +94,7 @@ function newShare(): Share {
     ownTools: OWN_TOOLS,
     cwd: projectDir,
     host: hostname(),
+    inboxDir: join(STATE_DIR, 'inbox'),
     inbound: channelEnabled(),
   })
 }
@@ -234,6 +235,15 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     return text(`${req.params.name} failed: ${err?.data?.error ?? err?.message ?? err}`, true)
   }
 })
+
+// Files shared in threads are kept for a few days, then cleaned up.
+try {
+  const inbox = join(STATE_DIR, 'inbox')
+  for (const d of readdirSync(inbox)) {
+    const p = join(inbox, d)
+    if (Date.now() - statSync(p).mtimeMs > 3 * 24 * 3600 * 1000) rmSync(p, { recursive: true, force: true })
+  }
+} catch {}
 
 mcp.oninitialized = () => {
   log('mcp initialized', { client: mcp.getClientVersion() })
