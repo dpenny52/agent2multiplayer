@@ -384,3 +384,17 @@ test('the thread header follows permission mode changes reported by hooks', asyn
   await tick()
   expect(JSON.stringify(slack.of('chat.update').at(-1).blocks)).not.toContain('Permission prompts are off')
 })
+
+test("a message sent while Claude is busy keeps its 👀 until the turn that answers it ends", async () => {
+  await started(['alice', 'bob'])
+  await msg('UALICE', 'first question', { ts: '1.1' })
+  await msg('UBOB', 'second question, mid-turn', { ts: '1.2' })
+  share.onHook({ event: 'Stop', last_assistant_message: 'answered alice' })
+  await tick()
+  const checked = () => slack.of('reactions.add').filter(a => a.name === 'white_check_mark').map(a => a.timestamp)
+  expect(checked()).toEqual(['1.1'])
+  share.onHook({ event: 'UserPromptSubmit', prompt: '<channel source="slack" user="Bob">second question</channel>' })
+  share.onHook({ event: 'Stop', last_assistant_message: 'answered bob' })
+  await tick()
+  expect(checked()).toEqual(['1.1', '1.2'])
+})

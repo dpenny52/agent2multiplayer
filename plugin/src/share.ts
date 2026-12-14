@@ -111,8 +111,10 @@ export class Share {
   private seen = new Set<string>()
   private warned = new Set<string>()
   private pendingPerms = new Map<string, PendingPerm>()
-  /** Slack messages delivered to Claude and still waiting for a reply (👀 → ✅ when the turn ends). */
+  /** Slack messages Claude is answering in the current turn (👀 → ✅ when it ends). */
   private receipts: string[] = []
+  /** Messages that arrived mid-turn: Claude Code queues them for the next turn. */
+  private nextReceipts: string[] = []
   /** tool_use_id → tool name, so PostToolUse can find the task title. */
   private toolNames = new Map<string, string>()
 
@@ -576,6 +578,8 @@ export class Share {
   /** Claude finished a turn: flip 👀 to ✅ on the Slack messages it was answering. */
   private markAnswered(interrupted = false) {
     const done = this.receipts.splice(0)
+    // Messages queued during this turn are what the next turn is about.
+    this.receipts.push(...this.nextReceipts.splice(0))
     for (const ts of done) {
       void (async () => {
         await this.slack.call('reactions.remove', { channel: this.channel, timestamp: ts, name: 'eyes' }).catch(() => {})
@@ -839,7 +843,7 @@ export class Share {
     if (!content) return
 
     await this.slack.call('reactions.add', { channel: this.channel, timestamp: ev.ts, name: 'eyes' }).catch(() => {})
-    this.receipts.push(ev.ts)
+    ;(this.turnActive ? this.nextReceipts : this.receipts).push(ev.ts)
     this.suppressTurn = false
     this.mirror.working()
     this.beginTurn()
