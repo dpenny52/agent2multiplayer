@@ -42,7 +42,7 @@ export class SlackClient {
   private socket: SocketMode | null = null
   private userCache = new Map<string, SlackUser>()
   private allUsers: SlackUser[] | null = null
-  private identity: { userId: string; teamId: string; botId?: string; url?: string } | null = null
+  private identity: { userId: string; teamId: string; botId?: string; url?: string; name?: string } | null = null
 
   constructor(
     botToken: string,
@@ -58,7 +58,7 @@ export class SlackClient {
   async whoami() {
     if (!this.identity) {
       const r: any = await this.web.auth.test()
-      this.identity = { userId: r.user_id, teamId: r.team_id, botId: r.bot_id, url: r.url }
+      this.identity = { userId: r.user_id, teamId: r.team_id, botId: r.bot_id, url: r.url, name: r.user }
     }
     return this.identity
   }

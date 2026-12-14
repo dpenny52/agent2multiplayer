@@ -40,7 +40,9 @@ export class FakeSlackClient extends FakeSlackApi {
     return { userId: 'UBOT', teamId: 'T1' }
   }
   async resolveChannel(ref: string) {
-    return ref.replace('#', '') === 'nope' ? undefined : { id: 'C1', name: 'dev', isMember: true }
+    const name = ref.replace('#', '')
+    if (name === 'nope') return undefined
+    return { id: name === 'other' ? 'C2' : 'C1', name, isMember: name !== 'other' && name !== 'private' }
   }
   async user(id: string) {
     return USERS[id]

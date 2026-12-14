@@ -142,7 +142,11 @@ export class Share {
     }
     const chan = await this.slack.resolveChannel(chanRef)
     if (!chan) return `Couldn't find Slack channel "${chanRef}". Invite the bot with /invite @claude-mp in that channel first.`
-    if (!chan.isMember) return `The bot isn't in #${chan.name}. Run /invite @claude-mp in that channel, then try again.`
+    if (!chan.isMember) {
+      // Public channels can be joined directly (channels:join); private ones need an /invite.
+      const joined = await this.slack.call('conversations.join', { channel: chan.id }).catch(() => null)
+      if (!joined?.ok) return `The bot isn't in #${chan.name}. Run /invite @${me.name ?? 'claude-mp'} in that channel, then try again.`
+    }
     this.channel = chan.id
     this.channelName = chan.name
 

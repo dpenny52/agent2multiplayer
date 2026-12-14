@@ -339,3 +339,17 @@ test('a very long command still fits in the approval prompt', async () => {
   const q = streamBlocks().find((b: any) => b.block_id === 'perm_lllll_q')
   expect(q.text.text.length).toBeLessThan(3000)
 })
+
+test('sharing to a public channel the bot is not in joins it first', async () => {
+  const out = await share.start({ invite: [], channel: '#other' })
+  expect(slack.of('conversations.join')[0].channel).toBe('C2')
+  expect(share.active).toBe(true)
+  expect(out).toContain('Shared to #other')
+})
+
+test('sharing to a channel the bot cannot join explains how to invite it', async () => {
+  slack.handlers['conversations.join'] = () => ({ ok: false, error: 'method_not_supported_for_channel_type' })
+  const out = await share.start({ invite: [], channel: '#private' })
+  expect(share.active).toBe(false)
+  expect(out).toContain('/invite')
+})
