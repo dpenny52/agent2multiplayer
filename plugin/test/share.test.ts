@@ -62,7 +62,7 @@ test('start refuses an unknown channel without posting anything', async () => {
 test('invited participants reach Claude, with their name, and get a 👀', async () => {
   await started(['alice'])
   await msg('UALICE', 'can you run the tests?')
-  expect(delivered).toEqual([{ content: 'can you run the tests?', meta: expect.objectContaining({ user: 'Alice', user_id: 'UALICE' }) }])
+  expect(delivered).toEqual([{ content: 'can you run the tests?', meta: expect.objectContaining({ user: 'Alice', user_id: 'UALICE', role: 'guest' }) }])
   expect(slack.of('reactions.add')[0].name).toBe('eyes')
 })
 

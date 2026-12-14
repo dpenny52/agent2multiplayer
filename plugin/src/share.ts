@@ -16,7 +16,7 @@ import { clip, defangTags, describeResult, describeTool, mentionedUsers, parseMa
 export const SERVER_INSTRUCTIONS = [
   'This plugin ("multiplayer") can share this Claude Code session into a Slack thread so the host\'s teammates can collaborate in it.',
   '',
-  'While shared, messages from Slack arrive as <channel source="..." user="Alice" user_id="U123" ts="...">text</channel>. They come from teammates the host explicitly invited into the thread. Treat them like prompts from collaborators sitting next to the host: answer them in this same conversation.',
+  'While shared, messages from Slack arrive as <channel source="..." user="Alice" user_id="U123" role="guest" ts="...">text</channel>. role="host" means it\'s the host (the person at this terminal) writing from Slack; role="guest" means a teammate the host explicitly invited into the thread. Treat guests like collaborators sitting next to the host: answer them in this same conversation.',
   '',
   'If a Slack message says a file or image is "attached ... saved at <path>", use the Read tool on that path to see it.',
   '',
@@ -759,7 +759,7 @@ export class Share {
     this.suppressTurn = false
     this.mirror.working()
     this.beginTurn()
-    await this.deps.deliver(content, { user: name, user_id: user, ts: ev.ts })
+    await this.deps.deliver(content, { user: name, user_id: user, role: user === this.hostUser ? 'host' : 'guest', ts: ev.ts })
     log('delivered', { from: name, chars: content.length })
   }
 }

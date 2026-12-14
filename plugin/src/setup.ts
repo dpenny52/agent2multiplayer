@@ -9,7 +9,7 @@ import { fileURLToPath } from 'url'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { WebClient } from '@slack/web-api'
 import { ENV_FILE, STATE_DIR, type Config } from './config.ts'
-import { LAUNCH_COMMAND } from './launch.ts'
+import { LAUNCH_COMMAND, channelEnabled } from './launch.ts'
 import { log } from './log.ts'
 
 const MANIFEST_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', 'slack-app-manifest.json')
@@ -214,12 +214,16 @@ export async function runSetup(mcp: Server, config: Config, cwd: string, opts: {
   }
 
   lines.push('', `Config saved to ${ENV_FILE}.`)
-  lines.push(
-    '',
-    'To let Slack messages into a session, start Claude Code with the channel enabled:',
-    `  ${LAUNCH_COMMAND}`,
-    'Tip: add an alias, e.g. `alias claude-mp="' + LAUNCH_COMMAND + '"`.',
-    'Then run /multiplayer:share @teammate in any session.',
-  )
+  if (channelEnabled() === true) {
+    lines.push('', '✓ This session can receive Slack messages. Run /multiplayer:share @teammate to start.')
+  } else {
+    lines.push(
+      '',
+      'To let Slack messages into a session, start Claude Code with the channel enabled:',
+      `  ${LAUNCH_COMMAND}`,
+      'Tip: add an alias, e.g. `alias claude-mp="' + LAUNCH_COMMAND + '"`.',
+      'Then run /multiplayer:share @teammate in any session.',
+    )
+  }
   return { ok: true, text: lines.join('\n') }
 }
