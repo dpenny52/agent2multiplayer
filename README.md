@@ -81,7 +81,7 @@ Started Claude Code without the flag? `/multiplayer:share` still works as a **vi
 
 The plugin is a Claude Code [channel](https://code.claude.com/docs/en/channels): an MCP server that can push events into a running session.
 
-- **Slack → session:** a Socket Mode connection (no public URL needed) receives thread messages and emits them as `notifications/claude/channel`. Permission prompts arrive via the channel permission relay and go out as Block Kit buttons.
+- **Slack → session:** a Socket Mode connection (no public URL needed) receives thread messages and emits them as `notifications/claude/channel`. Permission prompts arrive via the channel permission relay and appear inline in the live message as Block Kit buttons, which are swapped for the outcome once answered.
 - **Session → Slack:** plugin hooks (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) call the server directly (`mcp_tool` hooks), and the server tails the session transcript for Claude's narration and for Esc interrupts. Output goes out with Slack's streaming API (`chat.startStream` / `appendStream` / `stopStream`) in timeline mode, rolling over to a new message before Slack's 10-minute / 12k-character / 50-task limits.
 - **Several sessions at once:** each sharing session registers its threads locally; Slack spreads events across connections, so they forward each other's events over unix sockets.
 
@@ -103,13 +103,17 @@ The plugin is a Claude Code [channel](https://code.claude.com/docs/en/channels):
 - **"The agentic app experience is changing" banner** in Slack's app settings (apps made from an older version of the manifest): turn off *Agents → Mark this app as an agent app*. The plugin doesn't need it.
 - **Logs:** `~/.claude/channels/slack-multiplayer/server.log`.
 - **Private channel:** `/invite @claude-mp` in it first (the bot can only auto-join public channels).
+- **Files shared in the thread don't reach Claude:** your Slack app predates the `files:read` scope. Add it under *OAuth & Permissions → Bot Token Scopes* and reinstall the app (or create a fresh one with `/multiplayer:setup reset`).
 
 ## Development
 
 ```sh
-git clone https://github.com/dpenny52/agent2multiplayer && cd agent2multiplayer/plugin
-bun install && bun test
-claude --plugin-dir ./plugin --dangerously-load-development-channels plugin:multiplayer@inline   # from the repo root
+git clone https://github.com/dpenny52/agent2multiplayer && cd agent2multiplayer
+(cd plugin && bun install && bun test)
+
+# Run Claude Code with your working copy (disable an installed copy first:
+# claude plugin disable multiplayer@agent2multiplayer)
+claude --plugin-dir ./plugin --dangerously-load-development-channels plugin:multiplayer@inline
 ```
 
 MIT licensed.
