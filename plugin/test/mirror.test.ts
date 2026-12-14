@@ -199,5 +199,6 @@ test('an open approval prompt is re-posted into the next message on rollover, an
   m.blocks([{ type: 'context', block_id: 'perm_x_q', elements: [] }], { sticky: false })
   await m.flush()
   expect(m.holds('perm_x_q')).toBe(true)
-  expect(slack.of('chat.appendStream').at(-1).ts).toBe(restart && slack.calls.find(c => c.method === 'chat.startStream' && c.args === restart) ? 't2' : 't2')
+  // The answer replaces the prompt inside the new message (the second stream, ts t2).
+  expect(slack.of('chat.appendStream').at(-1).ts).toBe('t2')
 })
