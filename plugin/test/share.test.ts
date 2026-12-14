@@ -367,3 +367,20 @@ test('inviting someone mid-turn does not cut off the running stream', async () =
   expect(slack.methods()).not.toContain('chat.stopStream')
   expect(slack.of('chat.postMessage')[0].text).toContain('can now talk to Claude')
 })
+
+test('sessions that skip permission prompts say so, to the host and in the thread', async () => {
+  ;(share as any).deps.permissionMode = 'bypassPermissions'
+  const out = await share.start({ invite: [] })
+  expect(out).toContain('skips permission prompts')
+  expect(JSON.stringify(slack.of('chat.postMessage')[0].blocks)).toContain('Permission prompts are off')
+})
+
+test('the thread header follows permission mode changes reported by hooks', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go', permission_mode: 'bypassPermissions' })
+  await tick()
+  expect(JSON.stringify(slack.of('chat.update').at(-1).blocks)).toContain('Permission prompts are off')
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go again', permission_mode: 'default' })
+  await tick()
+  expect(JSON.stringify(slack.of('chat.update').at(-1).blocks)).not.toContain('Permission prompts are off')
+})

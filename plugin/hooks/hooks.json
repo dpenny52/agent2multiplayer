@@ -12,7 +12,8 @@
               "event": "UserPromptSubmit",
               "session_id": "${session_id}",
               "transcript_path": "${transcript_path}",
-              "prompt": "${prompt}"
+              "prompt": "${prompt}",
+              "permission_mode": "${permission_mode}"
             }
           }
         ]
@@ -34,7 +35,8 @@
               "tool_name": "${tool_name}",
               "tool_use_id": "${tool_use_id}",
               "tool_input": "${tool_input}",
-              "agent_id": "${agent_id}"
+              "agent_id": "${agent_id}",
+              "permission_mode": "${permission_mode}"
             }
           }
         ]

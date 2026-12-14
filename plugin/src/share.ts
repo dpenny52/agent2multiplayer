@@ -62,6 +62,8 @@ export interface ShareDeps {
   ownTools: Set<string>
   cwd: string
   host: string
+  /** Permission mode at launch, if known (hooks report changes later). */
+  permissionMode?: string
   /** Where files shared in the thread are downloaded to. */
   inboxDir?: string
   /** Whether Slack messages can reach this session (false: started without the channel flag). */
@@ -131,6 +133,7 @@ export class Share {
   // ---------------------------------------------------------------- lifecycle
 
   async start(opts: { channel?: string; invite: string[]; topic?: string }): Promise<string> {
+    this.permissionMode ??= this.deps.permissionMode
     const me = await this.slack.whoami()
     this.teamId = me.teamId
     this.botUserId = me.userId
@@ -190,6 +193,10 @@ export class Share {
       ? `Invited: ${added.map(id => '@' + (this.slack.cachedName(id) ?? id)).join(', ')}. `
       : 'Nobody invited yet; @mention people in the thread to let them in. '
     if (unresolved.length) out += `\nCouldn't find these Slack users: ${unresolved.join(', ')}.`
+    if (this.autoApproves) {
+      out +=
+        '\n\nHeads up: this session skips permission prompts, so anyone you invite can get Claude to run commands and edit files without approval. Only invite people you trust with that.'
+    }
     if (this.deps.inbound === false) {
       out +=
         `\n\nThis session was started without the Slack channel enabled, so it's VIEW-ONLY: the thread mirrors everything, but replies there can't reach Claude. ` +
@@ -327,6 +334,11 @@ export class Share {
     return { added: [...new Set(added)], unresolved }
   }
 
+  /** Claude runs tools without asking anyone (so guests' requests aren't gated by approvals). */
+  get autoApproves(): boolean {
+    return this.permissionMode === 'bypassPermissions'
+  }
+
   private rootBlocks(endedReason?: string): any[] {
     const cwd = basename(this.deps.cwd) || this.deps.cwd
     const branch = gitBranch(this.deps.cwd)
@@ -346,6 +358,9 @@ export class Share {
         elements: [{ type: 'mrkdwn', text: `📁 \`${cwd}\`  ·  💻 ${this.deps.host}` + (branch ? `  ·  🌿 \`${branch}\`` : '') }],
       },
       { type: 'section', text: { type: 'mrkdwn', text: `*Can talk to Claude:* ${people}` } },
+      ...(this.autoApproves && !endedReason
+        ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: '⚡ Permission prompts are off in this session: Claude runs tools without asking.' }] }]
+        : []),
       {
         type: 'context',
         elements: [
@@ -433,6 +448,9 @@ export class Share {
   /** Hook events are handled strictly in order, even when one has to wait on the transcript. */
   private hookQueue: Promise<void> = Promise.resolve()
 
+  /** The session's permission mode as last reported by a hook (e.g. bypassPermissions). */
+  permissionMode?: string
+
   /** When the last tool hook arrived (not when it was processed). */
   private lastToolHookAt = 0
 
@@ -478,6 +496,12 @@ export class Share {
     }
     const toolName = s('tool_name') ?? ''
     const toolId = s('tool_use_id') ?? `${toolName}-${Date.now()}`
+    const mode = s('permission_mode')
+    if (mode && mode !== this.permissionMode) {
+      const wasAuto = this.autoApproves
+      this.permissionMode = mode
+      if (wasAuto !== this.autoApproves) await this.updateRoot()
+    }
 
     switch (event) {
       case 'UserPromptSubmit': {

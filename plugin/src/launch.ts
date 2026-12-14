@@ -67,3 +67,10 @@ export function suggestedLaunch(): string {
   }
   return LAUNCH_COMMAND
 }
+
+/** The permission mode the session was launched with, if the flags say. */
+export function launchPermissionMode(): string | undefined {
+  const args = claudeArgs() ?? ''
+  if (/--dangerously-skip-permissions\b/.test(args)) return 'bypassPermissions'
+  return args.match(/--permission-mode[ =](\S+)/)?.[1]
+}

@@ -21,7 +21,7 @@ import { readConfig, missingConfig, LOG_FILE, STATE_DIR } from './config.ts'
 import { SlackClient, type SlackEvent } from './slack.ts'
 import { Peers, threadKeyOf } from './peers.ts'
 import { runSetup } from './setup.ts'
-import { channelEnabled, resumedConversation } from './launch.ts'
+import { channelEnabled, launchPermissionMode, resumedConversation } from './launch.ts'
 import { Share, SERVER_INSTRUCTIONS, type PermissionRequest, type ShareRecord } from './share.ts'
 import { createHash } from 'crypto'
 import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, statSync } from 'fs'
@@ -32,7 +32,7 @@ const config = readConfig()
 log('starting', { cwd: process.cwd(), project: process.env.CLAUDE_PROJECT_DIR, hasBot: !!config.botToken, hasApp: !!config.appToken })
 
 const mcp = new Server(
-  { name: 'slack', version: '0.4.1' },
+  { name: 'slack', version: '0.4.2' },
   {
     capabilities: {
       tools: {},
@@ -97,6 +97,7 @@ function newShare(): Share {
     host: hostname().replace(/\.local$/, ''),
     inboxDir: join(STATE_DIR, 'inbox'),
     inbound: channelEnabled(),
+    permissionMode: launchPermissionMode(),
   })
 }
 

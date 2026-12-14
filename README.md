@@ -72,6 +72,7 @@ Started Claude Code without the flag? `/multiplayer:share` still works as a **vi
 - **Everything in the session is visible in the thread**, including what you type in the terminal and what tools print. Don't share a session while you're working with secrets.
 - Slack messages are gated on the **sender's** identity per thread (not the channel), and messages from anyone not invited never reach Claude.
 - Tool approvals from Slack are **host-only**. Claude is told that everything it prints goes to Slack, and to be careful about secrets.
+- If you run with permission prompts off (`--dangerously-skip-permissions`, or bypass mode), there's nothing to approve: invited people can get Claude to run anything. The thread header says so while that's the case.
 - Tokens are stored with `0600` permissions in `~/.claude/channels/slack-multiplayer/.env` and never pass through the model.
 
 ## Under the hood
