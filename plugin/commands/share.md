@@ -1,7 +1,7 @@
 ---
 description: Share this session into a Slack thread so teammates can talk to Claude
 argument-hint: "[@person ...] [#channel] [what you're working on]"
-allowed-tools: mcp__plugin_multiplayer_slack__share_session
+allowed-tools: mcp__plugin_multiplayer_slack__share_session, mcp__plugin_multiplayer_slack__setup
 ---
 
 Share this Claude Code session to Slack by calling the `share_session` tool from the multiplayer plugin's `slack` MCP server.

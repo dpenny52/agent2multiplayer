@@ -8,6 +8,7 @@ import type { Config } from './config.ts'
 import { SlackClient, label, type SlackEvent } from './slack.ts'
 import { ThreadMirror } from './mirror.ts'
 import { TranscriptTail } from './transcript.ts'
+import { LAUNCH_COMMAND } from './launch.ts'
 import { clip, describeResult, describeTool, mentionedUsers, parseMaybeJson, resolveMentions } from './format.ts'
 
 export const SERVER_INSTRUCTIONS = [
@@ -40,6 +41,8 @@ export interface ShareDeps {
   ownTools: Set<string>
   cwd: string
   host: string
+  /** Whether Slack messages can reach this session (false: started without the channel flag). */
+  inbound?: boolean
 }
 
 interface PendingPerm {
@@ -136,7 +139,36 @@ export class Share {
       const p: any = await this.slack.call('chat.getPermalink', { channel: this.channel, message_ts: this.threadTs })
       this.permalink = p.permalink
     } catch {}
+    try {
+      await this.finishStart()
+    } catch (err) {
+      await this.slack
+        .call('chat.update', {
+          channel: this.channel,
+          ts: this.threadTs,
+          text: 'Sharing failed to start',
+          blocks: this.rootBlocks(`Sharing failed to start: ${String((err as any)?.message ?? err)}`),
+        })
+        .catch(() => {})
+      throw err
+    }
 
+
+    let out = `Shared to #${this.channelName}: ${this.permalink || '(link unavailable)'}\n`
+    out += added.length
+      ? `Invited: ${added.map(id => '@' + (this.slack.cachedName(id) ?? id)).join(', ')}. `
+      : 'Nobody invited yet; @mention people in the thread to let them in. '
+    if (unresolved.length) out += `\nCouldn't find these Slack users: ${unresolved.join(', ')}.`
+    if (this.deps.inbound === false) {
+      out +=
+        `\n\nThis session was started without the Slack channel enabled, so it's VIEW-ONLY: the thread mirrors everything, but replies there can't reach Claude. ` +
+        `To let teammates talk to Claude, restart with:\n  ${LAUNCH_COMMAND} --continue`
+    }
+    out += '\nTell the user the link. Everything from here on is mirrored to that thread.'
+    return out
+  }
+
+  private async finishStart() {
     this.mirror = new ThreadMirror(this.slack, {
       channel: this.channel,
       threadTs: this.threadTs,
@@ -147,14 +179,6 @@ export class Share {
     this.active = true
     this.suppressTurn = true
     log('sharing started', { channel: this.channel, threadTs: this.threadTs, participants: [...this.participants] })
-
-    let out = `Shared to #${this.channelName}: ${this.permalink || '(link unavailable)'}\n`
-    out += added.length
-      ? `Invited: ${added.map(id => '@' + (this.slack.cachedName(id) ?? id)).join(', ')}. `
-      : 'Nobody invited yet; @mention people in the thread to let them in. '
-    if (unresolved.length) out += `\nCouldn't find these Slack users: ${unresolved.join(', ')}.`
-    out += '\nTell the user the link. Everything from here on is mirrored to that thread.'
-    return out
   }
 
   async stop(reason: string) {
@@ -230,7 +254,9 @@ export class Share {
             type: 'mrkdwn',
             text: endedReason
               ? `⏹️ ${endedReason}`
-              : `💬 Reply in this thread to talk to Claude. <@${this.hostUser}> can @mention people here to let them in.`,
+              : this.deps.inbound === false
+                ? `👀 View-only: this session can't read Slack replies (it wasn't started with the multiplayer channel).`
+                : `💬 Reply in this thread to talk to Claude. <@${this.hostUser}> can @mention people here to let them in.`,
           },
         ],
       },
@@ -507,6 +533,21 @@ export class Share {
             text: `👀 You're watching this session. Only people <@${this.hostUser}> invited can talk to Claude. Ask them to @mention you in this thread to let you in.`,
           })
           .catch(err => log('ephemeral failed', err?.data?.error ?? err))
+      }
+      return
+    }
+
+    if (this.deps.inbound === false) {
+      if (!this.warned.has('view-only:' + user)) {
+        this.warned.add('view-only:' + user)
+        await this.slack
+          .call('chat.postEphemeral', {
+            channel: this.channel,
+            user,
+            thread_ts: this.threadTs,
+            text: `This session is view-only: Claude can't read Slack replies because it wasn't started with the multiplayer channel. <@${this.hostUser}> can restart it with \`${LAUNCH_COMMAND} --continue\`.`,
+          })
+          .catch(() => {})
       }
       return
     }

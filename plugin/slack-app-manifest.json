@@ -23,6 +23,7 @@
         "app_mentions:read",
         "assistant:write",
         "channels:history",
+        "channels:join",
         "channels:read",
         "chat:write",
         "files:write",
@@ -32,12 +33,8 @@
         "mpim:history",
         "reactions:read",
         "reactions:write",
-        "users:read"
-      ],
-      "user": [
-        "chat:write",
-        "reactions:write",
-        "channels:history"
+        "users:read",
+        "users:read.email"
       ]
     }
   },

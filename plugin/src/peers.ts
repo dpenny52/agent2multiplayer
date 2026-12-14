@@ -7,6 +7,7 @@
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { tmpdir } from 'os'
 import { connect, createServer, type Server } from 'net'
 import { log } from './log.ts'
 import type { SlackEvent } from './slack.ts'
@@ -46,6 +47,7 @@ function alive(pid: number): boolean {
 export class Peers {
   private dir: string
   private file: string
+  private sockDir: string
   private sockPath: string
   private server: Server | null = null
   private threads = new Set<string>()
@@ -56,18 +58,25 @@ export class Peers {
   ) {
     this.dir = join(stateDir, 'peers')
     this.file = join(this.dir, `${process.pid}.json`)
-    // Unix socket paths are limited to ~104 bytes on macOS; keep it short.
-    this.sockPath = join(this.dir, `${process.pid}.sock`)
+    // Unix socket paths max out around 104 bytes on macOS, and the state dir can be
+    // deep (CLAUDE_CONFIG_DIR), so sockets live in a short per-user dir under /tmp.
+    this.sockDir = join(process.platform === 'win32' ? tmpdir() : '/tmp', `claude-mp-${process.getuid?.() ?? 'u'}`)
+    this.sockPath = join(this.sockDir, `${process.pid}.sock`)
   }
 
   owns(key: string): boolean {
     return this.threads.has(key)
   }
 
+  /** Never throws: if peer routing can't start, sharing still works for a single session. */
   async claim(key: string) {
     this.threads.add(key)
-    await this.listen()
-    this.write()
+    try {
+      await this.listen()
+      this.write()
+    } catch (err) {
+      log('peer routing unavailable (only matters when several sessions share at once):', String(err))
+    }
   }
 
   release(key: string) {
@@ -84,7 +93,7 @@ export class Peers {
 
   private listen(): Promise<void> {
     if (this.server) return Promise.resolve()
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    mkdirSync(this.sockDir, { recursive: true, mode: 0o700 })
     try {
       rmSync(this.sockPath, { force: true })
     } catch {}

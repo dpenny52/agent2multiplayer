@@ -17,9 +17,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { hostname } from 'os'
-import { readConfig, missingConfig, LOG_FILE, ENV_FILE, STATE_DIR } from './config.ts'
+import { readConfig, missingConfig, LOG_FILE, STATE_DIR } from './config.ts'
 import { SlackClient, type SlackEvent } from './slack.ts'
 import { Peers, threadKeyOf } from './peers.ts'
+import { runSetup } from './setup.ts'
+import { channelEnabled, LAUNCH_COMMAND } from './launch.ts'
 import { Share, SERVER_INSTRUCTIONS, type PermissionRequest } from './share.ts'
 
 setLogFile(LOG_FILE)
@@ -42,6 +44,7 @@ const mcp = new Server(
   },
 )
 
+const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd()
 let slack: SlackClient | null = null
 let share: Share | null = null
 
@@ -87,7 +90,7 @@ mcp.setNotificationHandler(
 
 // ---- tools ----
 
-const OWN_TOOLS = new Set(['share_session', 'stop_sharing', 'share_status', 'hook_event'])
+const OWN_TOOLS = new Set(['share_session', 'stop_sharing', 'share_status', 'hook_event', 'setup'])
 
 const TOOLS = [
   {
@@ -123,6 +126,16 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'setup',
+    description:
+      'Connect the multiplayer plugin to Slack: opens the Slack app creation page and asks the user for tokens in a form. ' +
+      'Use when the user runs /multiplayer:setup, or when share_session says Slack is not configured.',
+    inputSchema: {
+      type: 'object',
+      properties: { reset: { type: 'boolean', description: 'Ask for everything again even if already configured.' } },
+    },
+  },
+  {
     name: 'hook_event',
     description: 'Internal plumbing for the multiplayer plugin\'s hooks. Never call this tool yourself.',
     inputSchema: { type: 'object', properties: { event: { type: 'string' } }, additionalProperties: true },
@@ -145,11 +158,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       case 'share_session': {
         const missing = missingConfig(config)
         if (missing.length) {
-          return text(
-            `Slack isn't configured yet. Missing: ${missing.join(', ')}.\n` +
-              `Put them in ${ENV_FILE} (see the plugin README for the Slack app manifest) and restart Claude Code.`,
-            true,
-          )
+          return text(`Slack isn't connected yet (missing ${missing.join(', ')}). Call the setup tool now to connect it, then try sharing again.`, true)
         }
         if (share?.active) {
           const r = await share.invite(args.invite ?? [])
@@ -160,9 +169,16 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           claim: key => peers.claim(key),
           release: key => peers.release(key),
           deliver,
-          sendVerdict, ownTools: OWN_TOOLS, cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(), host: hostname() })
+          sendVerdict, ownTools: OWN_TOOLS, cwd: projectDir, host: hostname(), inbound: channelEnabled() })
         const result = await share.start({ channel: args.channel, invite: args.invite ?? [], topic: args.topic })
         return text(result)
+      }
+
+      case 'setup': {
+        if (share?.active) return text('Stop sharing first (/multiplayer:unshare), then run setup.', true)
+        const r = await runSetup(mcp, config, projectDir, { reset: !!args.reset })
+        slack = null // pick up new tokens
+        return text(r.text, !r.ok)
       }
 
       case 'stop_sharing': {
