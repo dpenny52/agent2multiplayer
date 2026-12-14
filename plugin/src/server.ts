@@ -53,6 +53,7 @@ let share: Share | null = null
 
 // Events for threads another local session owns get forwarded to it, and vice versa.
 const peers = new Peers(STATE_DIR, e => void share?.onSlackEvent(e))
+peers.sweep()
 
 async function route(e: SlackEvent) {
   const key = threadKeyOf(e)

@@ -70,6 +70,24 @@ export class Peers {
     this.sockPath = join(this.sockDir, `${process.pid}.sock`)
   }
 
+  /** Remove registrations left behind by sessions that died without cleaning up. */
+  sweep() {
+    let files: string[]
+    try {
+      files = readdirSync(this.dir).filter(f => f.endsWith('.json'))
+    } catch {
+      return
+    }
+    for (const f of files) {
+      const pid = Number(f.replace('.json', ''))
+      if (!pid || pid === process.pid || alive(pid)) continue
+      try {
+        rmSync(join(this.dir, f), { force: true })
+        rmSync(join(this.sockDir, `${pid}.sock`), { force: true })
+      } catch {}
+    }
+  }
+
   owns(key: string): boolean {
     return this.threads.has(key)
   }
