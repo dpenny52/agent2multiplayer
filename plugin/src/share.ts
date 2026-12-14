@@ -30,6 +30,11 @@ export interface PermissionRequest {
 }
 
 export interface ShareDeps {
+  /** Open the Slack event connection; events get routed back to onSlackEvent. */
+  connect(): Promise<void>
+  /** Register/unregister this thread as ours (so other local sessions forward its events here). */
+  claim(threadKey: string): Promise<void>
+  release(threadKey: string): void
   deliver(content: string, meta: Record<string, string>): Promise<void>
   sendVerdict(requestId: string, behavior: 'allow' | 'deny'): Promise<void>
   ownTools: Set<string>
@@ -85,6 +90,10 @@ export class Share {
     private deps: ShareDeps,
   ) {}
 
+  get threadKey(): string {
+    return `${this.channel}:${this.threadTs}`
+  }
+
   get hostUser(): string {
     return this.config.hostUser!
   }
@@ -114,7 +123,7 @@ export class Share {
     for (const id of added) this.participants.add(id)
 
     // Connect before posting so nobody's first reply can slip past us.
-    await this.slack.connect(e => this.onSlackEvent(e))
+    await this.deps.connect()
 
     const root: any = await this.slack.call('chat.postMessage', {
       channel: this.channel,
@@ -134,6 +143,7 @@ export class Share {
       recipientUserId: this.hostUser,
       recipientTeamId: this.teamId,
     })
+    await this.deps.claim(this.threadKey)
     this.active = true
     this.suppressTurn = true
     log('sharing started', { channel: this.channel, threadTs: this.threadTs, participants: [...this.participants] })
@@ -162,6 +172,7 @@ export class Share {
         blocks: this.rootBlocks(reason),
       })
     } finally {
+      this.deps.release(this.threadKey)
       await this.slack.disconnect()
     }
   }
@@ -365,7 +376,7 @@ export class Share {
         ],
       },
     )
-    const res = await this.mirror.post(`🔐 Claude wants to use ${p.tool_name}: ${clip(p.description, 200)}`, { blocks })
+    const res = await this.mirror.post(`🔐 Claude wants to use ${p.tool_name}: ${clip(p.description, 200)}`, { blocks }, { keepStream: true })
     if (res?.ts) this.pendingPerms.set(id, { ts: res.ts, tool: p.tool_name, description: p.description })
   }
 

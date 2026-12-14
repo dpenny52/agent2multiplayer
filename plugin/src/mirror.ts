@@ -80,11 +80,16 @@ export class ThreadMirror {
 
   // ---- public event API (all fire-and-forget, ordered) ----
 
-  /** Post a standalone message in the thread (outside any stream). */
-  post(text: string, extra: Record<string, unknown> = {}): Promise<any> {
+  /**
+   * Post a standalone message in the thread. By default this closes the live stream
+   * first so the post lands after it; `keepStream` leaves the stream open (Slack would
+   * otherwise mark its in-progress tasks as errors), e.g. for a permission prompt that
+   * belongs in the middle of a running tool call.
+   */
+  post(text: string, extra: Record<string, unknown> = {}, opts: { keepStream?: boolean } = {}): Promise<any> {
     let result: any
     return this.enqueue(async () => {
-      await this.endStream()
+      if (!opts.keepStream) await this.endStream()
       result = await this.slack.call('chat.postMessage', {
         channel: this.target.channel,
         thread_ts: this.target.threadTs,

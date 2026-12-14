@@ -1,0 +1,168 @@
+// Several local Claude Code sessions can share at once, each with its own Socket
+// Mode connection for the same Slack app. Slack spreads events across those
+// connections, so a session can receive events for another session's thread.
+// Each sharing session registers the threads it owns in a small local registry
+// and listens on a unix socket; events for someone else's thread get forwarded
+// to the owner.
+
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { join } from 'path'
+import { connect, createServer, type Server } from 'net'
+import { log } from './log.ts'
+import type { SlackEvent } from './slack.ts'
+
+interface PeerFile {
+  pid: number
+  sock: string
+  threads: string[]
+}
+
+/** "channel:thread_ts" for an inbound event, or undefined if it isn't about a thread. */
+export function threadKeyOf(e: SlackEvent): string | undefined {
+  const b = e.body
+  if (!b) return undefined
+  if (e.type === 'events_api') {
+    const ev = b.event
+    if (ev?.channel && ev.thread_ts) return `${ev.channel}:${ev.thread_ts}`
+    return undefined
+  }
+  if (e.type === 'interactive') {
+    const channel = b.channel?.id ?? b.container?.channel_id
+    const ts = b.container?.thread_ts ?? b.message?.thread_ts
+    if (channel && ts) return `${channel}:${ts}`
+  }
+  return undefined
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err: any) {
+    return err?.code === 'EPERM'
+  }
+}
+
+export class Peers {
+  private dir: string
+  private file: string
+  private sockPath: string
+  private server: Server | null = null
+  private threads = new Set<string>()
+
+  constructor(
+    stateDir: string,
+    private onForwarded: (e: SlackEvent) => void,
+  ) {
+    this.dir = join(stateDir, 'peers')
+    this.file = join(this.dir, `${process.pid}.json`)
+    // Unix socket paths are limited to ~104 bytes on macOS; keep it short.
+    this.sockPath = join(this.dir, `${process.pid}.sock`)
+  }
+
+  owns(key: string): boolean {
+    return this.threads.has(key)
+  }
+
+  async claim(key: string) {
+    this.threads.add(key)
+    await this.listen()
+    this.write()
+  }
+
+  release(key: string) {
+    this.threads.delete(key)
+    if (this.threads.size) this.write()
+    else this.close()
+  }
+
+  private write() {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    const data: PeerFile = { pid: process.pid, sock: this.sockPath, threads: [...this.threads] }
+    writeFileSync(this.file, JSON.stringify(data), { mode: 0o600 })
+  }
+
+  private listen(): Promise<void> {
+    if (this.server) return Promise.resolve()
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+    try {
+      rmSync(this.sockPath, { force: true })
+    } catch {}
+    return new Promise((resolve, reject) => {
+      const server = createServer(conn => {
+        let buf = ''
+        conn.on('data', d => {
+          buf += d.toString('utf8')
+          let i
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i)
+            buf = buf.slice(i + 1)
+            try {
+              this.onForwarded(JSON.parse(line))
+            } catch (err) {
+              log('bad forwarded event', err)
+            }
+          }
+        })
+        conn.on('error', () => {})
+      })
+      server.on('error', reject)
+      server.listen(this.sockPath, () => {
+        this.server = server
+        resolve()
+      })
+    })
+  }
+
+  /** Send an event to whichever local session owns its thread. Returns false if nobody does. */
+  async forward(e: SlackEvent, key: string): Promise<boolean> {
+    let files: string[]
+    try {
+      files = readdirSync(this.dir).filter(f => f.endsWith('.json'))
+    } catch {
+      return false
+    }
+    for (const f of files) {
+      let peer: PeerFile
+      try {
+        peer = JSON.parse(readFileSync(join(this.dir, f), 'utf8'))
+      } catch {
+        continue
+      }
+      if (peer.pid === process.pid || !peer.threads?.includes(key)) continue
+      if (!alive(peer.pid)) {
+        // Stale registration from a crashed session.
+        try {
+          rmSync(join(this.dir, f), { force: true })
+        } catch {}
+        continue
+      }
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const c = connect(peer.sock, () => {
+            c.end(JSON.stringify({ type: e.type, body: e.body }) + '\n', () => resolve())
+          })
+          c.on('error', reject)
+        })
+        log('forwarded event to peer', peer.pid, key)
+        return true
+      } catch (err) {
+        log('forward to peer failed', peer.pid, String(err))
+      }
+    }
+    return false
+  }
+
+  close() {
+    this.threads.clear()
+    try {
+      this.server?.close()
+    } catch {}
+    this.server = null
+    for (const p of [this.file, this.sockPath]) {
+      try {
+        rmSync(p, { force: true })
+      } catch {}
+    }
+  }
+}

@@ -17,8 +17,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { hostname } from 'os'
-import { readConfig, missingConfig, LOG_FILE, ENV_FILE } from './config.ts'
-import { SlackClient } from './slack.ts'
+import { readConfig, missingConfig, LOG_FILE, ENV_FILE, STATE_DIR } from './config.ts'
+import { SlackClient, type SlackEvent } from './slack.ts'
+import { Peers, threadKeyOf } from './peers.ts'
 import { Share, SERVER_INSTRUCTIONS, type PermissionRequest } from './share.ts'
 
 setLogFile(LOG_FILE)
@@ -43,6 +44,16 @@ const mcp = new Server(
 
 let slack: SlackClient | null = null
 let share: Share | null = null
+
+// Events for threads another local session owns get forwarded to it, and vice versa.
+const peers = new Peers(STATE_DIR, e => void share?.onSlackEvent(e))
+
+async function route(e: SlackEvent) {
+  const key = threadKeyOf(e)
+  if (!key) return
+  if (peers.owns(key)) return share?.onSlackEvent(e)
+  await peers.forward(e, key)
+}
 
 function getSlack(): SlackClient {
   if (!slack) slack = new SlackClient(config.botToken!, config.appToken!)
@@ -144,7 +155,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           const r = await share.invite(args.invite ?? [])
           return text(share.summary() + (r ? '\n' + r : ''))
         }
-        share = new Share(getSlack(), config, { deliver, sendVerdict, ownTools: OWN_TOOLS, cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(), host: hostname() })
+        share = new Share(getSlack(), config, {
+          connect: () => getSlack().connect(route),
+          claim: key => peers.claim(key),
+          release: key => peers.release(key),
+          deliver,
+          sendVerdict, ownTools: OWN_TOOLS, cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd(), host: hostname() })
         const result = await share.start({ channel: args.channel, invite: args.invite ?? [], topic: args.topic })
         return text(result)
       }
@@ -188,6 +204,7 @@ async function shutdown(reason: string) {
   try {
     await slack?.disconnect()
   } catch {}
+  peers.close()
   process.exit(0)
 }
 process.stdin.on('end', () => shutdown('stdin end'))
