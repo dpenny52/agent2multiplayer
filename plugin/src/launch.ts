@@ -13,19 +13,36 @@ function procInfo(pid: number): { ppid: number; args: string } | undefined {
   return m ? { ppid: Number(m[1]), args: m[2] } : undefined
 }
 
-/** True/false if we found the parent `claude` process, undefined if we couldn't tell. */
-export function channelEnabled(): boolean | undefined {
-  if (process.env.SLACK_MP_ASSUME_CHANNEL === '1') return true
+let cachedArgs: string | null | undefined
+
+/** Command line of the `claude` process this server runs under, if we can find it. */
+export function claudeArgs(): string | undefined {
+  if (cachedArgs !== undefined) return cachedArgs ?? undefined
+  cachedArgs = null
   let pid = process.ppid
   for (let depth = 0; depth < 6 && pid > 1; depth++) {
     const info = procInfo(pid)
-    if (!info) return undefined
+    if (!info) break
     const args = info.args
     if (/(^|\/)claude(\s|$)/.test(args.split(/\s+/)[0]) || /\bclaude(\.js)?\s/.test(args)) {
-      const flag = args.search(/--(dangerously-load-development-)?channels\b/)
-      return flag >= 0 && /\bmultiplayer\b/.test(args.slice(flag))
+      cachedArgs = args
+      break
     }
     pid = info.ppid
   }
-  return undefined
+  return cachedArgs ?? undefined
+}
+
+/** True/false if we found the parent `claude` process, undefined if we couldn't tell. */
+export function channelEnabled(): boolean | undefined {
+  if (process.env.SLACK_MP_ASSUME_CHANNEL === '1') return true
+  const args = claudeArgs()
+  if (args === undefined) return undefined
+  const flag = args.search(/--(dangerously-load-development-)?channels\b/)
+  return flag >= 0 && /\bmultiplayer\b/.test(args.slice(flag))
+}
+
+/** Whether this session continues an earlier conversation (--continue / --resume). */
+export function resumedConversation(): boolean {
+  return /\s(--continue|-c|--resume|-r)(\s|=|$)/.test(' ' + (claudeArgs() ?? '') + ' ')
 }

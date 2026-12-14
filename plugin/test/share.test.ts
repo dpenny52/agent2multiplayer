@@ -206,3 +206,32 @@ test('stop marks the thread as ended', async () => {
   const update = slack.of('chat.update').at(-1)
   expect(JSON.stringify(update.blocks)).toContain('The host stopped sharing.')
 })
+
+test('shares are remembered; exiting keeps them resumable, /unshare forgets them', async () => {
+  const saved: any[] = []
+  ;(share as any).deps.save = (rec: any) => saved.push(rec)
+  await started(['alice'])
+  expect(saved.at(-1)).toMatchObject({ channel: 'C1', threadTs: share.threadTs, participants: ['UALICE'] })
+  expect(saved.at(-1).endedAt).toBeUndefined()
+  await share.stop('session ended', { resumable: true })
+  expect(saved.at(-1).endedAt).toBeGreaterThan(0)
+})
+
+test('/unshare forgets the share', async () => {
+  const saved: any[] = []
+  ;(share as any).deps.save = (rec: any) => saved.push(rec)
+  await started()
+  await share.stop('stopped')
+  expect(saved.at(-1)).toBeNull()
+})
+
+test('resume reattaches to the old thread with the same people', async () => {
+  await share.resume({ channel: 'C1', channelName: 'dev', threadTs: '42.0', permalink: 'https://x', participants: ['UBOB'], hostUser: 'UHOST', endedAt: 1 })
+  expect(share.active).toBe(true)
+  expect(share.threadTs).toBe('42.0')
+  expect(share.participants.has('UBOB')).toBe(true)
+  await share.mirror.flush()
+  expect(slack.of('chat.postMessage').at(-1).text).toContain('resumed')
+  await msg('UBOB', 'still there?')
+  expect(delivered.map(d => d.content)).toEqual(['still there?'])
+})

@@ -30,7 +30,22 @@ export interface PermissionRequest {
   input_preview: string
 }
 
+/** What we remember about a share, so a resumed conversation can pick its thread back up. */
+export interface ShareRecord {
+  channel: string
+  channelName: string
+  threadTs: string
+  permalink: string
+  participants: string[]
+  topic?: string
+  hostUser: string
+  /** Set when the session exited while sharing (as opposed to /unshare). */
+  endedAt?: number
+}
+
 export interface ShareDeps {
+  /** Remember (or forget, with null) this project's share. */
+  save?(rec: ShareRecord | null): void
   /** Open the Slack event connection; events get routed back to onSlackEvent. */
   connect(): Promise<void>
   /** Register/unregister this thread as ours (so other local sessions forward its events here). */
@@ -178,11 +193,53 @@ export class Share {
     await this.deps.claim(this.threadKey)
     this.active = true
     this.suppressTurn = true
+    this.persist()
     log('sharing started', { channel: this.channel, threadTs: this.threadTs, participants: [...this.participants] })
   }
 
-  async stop(reason: string) {
+  private persist(endedAt?: number) {
+    this.deps.save?.({
+      channel: this.channel,
+      channelName: this.channelName,
+      threadTs: this.threadTs,
+      permalink: this.permalink,
+      participants: [...this.participants],
+      topic: this.topic,
+      hostUser: this.hostUser,
+      ...(endedAt ? { endedAt } : {}),
+    })
+  }
+
+  /** Pick an earlier share's thread back up (the host resumed the conversation). */
+  async resume(rec: ShareRecord): Promise<void> {
+    const me = await this.slack.whoami()
+    this.teamId = me.teamId
+    this.botUserId = me.userId
+    this.channel = rec.channel
+    this.channelName = rec.channelName
+    this.threadTs = rec.threadTs
+    this.permalink = rec.permalink
+    this.topic = rec.topic
+    this.participants = new Set(rec.participants)
+    const host = await this.slack.user(this.hostUser)
+    this.hostName = host ? label(host) : 'the host'
+    await this.deps.connect()
+    await this.finishStart()
+    this.suppressTurn = false
+    await this.updateRoot()
+    await this.mirror.post(
+      this.deps.inbound === false
+        ? `🔄 <@${this.hostUser}> resumed the session (view-only: replies here can't reach Claude).`
+        : `🔄 <@${this.hostUser}> resumed the session. Pick up where you left off.`,
+    )
+    log('sharing resumed', { threadTs: this.threadTs })
+  }
+
+  /** `resumable`: the session is exiting; a --continue within a while reattaches to this thread. */
+  async stop(reason: string, opts: { resumable?: boolean } = {}) {
     if (!this.active) return
+    if (opts.resumable) this.persist(Date.now())
+    else this.deps.save?.(null)
     this.active = false
     if (this.pump) clearInterval(this.pump)
     this.pump = null
@@ -215,6 +272,7 @@ export class Share {
     if (fresh.length) {
       await this.mirror.post(`👋 ${fresh.map(id => `<@${id}>`).join(' ')} can now talk to Claude in this thread.`)
       await this.updateRoot()
+      this.persist()
     }
     return unresolved.length ? `Couldn't find these Slack users: ${unresolved.join(', ')}.` : ''
   }
@@ -586,6 +644,7 @@ export class Share {
           const who = changed.map(id => `<@${id}>`).join(' ')
           await this.mirror.post(removing ? `🚪 ${who} can no longer talk to Claude in this thread.` : `👋 ${who} can now talk to Claude in this thread.`)
           await this.updateRoot()
+          this.persist()
         }
         // A bare "@alice @bob" (or "add @alice") is just an invite, not a prompt.
         const rest = text

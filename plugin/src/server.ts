@@ -21,8 +21,11 @@ import { readConfig, missingConfig, LOG_FILE, STATE_DIR } from './config.ts'
 import { SlackClient, type SlackEvent } from './slack.ts'
 import { Peers, threadKeyOf } from './peers.ts'
 import { runSetup } from './setup.ts'
-import { channelEnabled, LAUNCH_COMMAND } from './launch.ts'
-import { Share, SERVER_INSTRUCTIONS, type PermissionRequest } from './share.ts'
+import { channelEnabled, resumedConversation } from './launch.ts'
+import { Share, SERVER_INSTRUCTIONS, type PermissionRequest, type ShareRecord } from './share.ts'
+import { createHash } from 'crypto'
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
+import { join } from 'path'
 
 setLogFile(LOG_FILE)
 const config = readConfig()
@@ -56,6 +59,43 @@ async function route(e: SlackEvent) {
   if (!key) return
   if (peers.owns(key)) return share?.onSlackEvent(e)
   await peers.forward(e, key)
+}
+
+// One remembered share per project, so `--continue` can reattach to its thread.
+const SHARE_FILE = join(STATE_DIR, 'shares', createHash('sha1').update(projectDir).digest('hex').slice(0, 16) + '.json')
+const RESUME_WINDOW_MS = 30 * 60 * 1000
+
+function saveShare(rec: ShareRecord | null) {
+  try {
+    if (!rec) return rmSync(SHARE_FILE, { force: true })
+    mkdirSync(join(STATE_DIR, 'shares'), { recursive: true, mode: 0o700 })
+    writeFileSync(SHARE_FILE, JSON.stringify(rec), { mode: 0o600 })
+  } catch (err) {
+    log('saving share state failed', err)
+  }
+}
+
+function loadShare(): ShareRecord | undefined {
+  try {
+    return JSON.parse(readFileSync(SHARE_FILE, 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+function newShare(): Share {
+  return new Share(getSlack(), config, {
+    connect: () => getSlack().connect(route),
+    claim: key => peers.claim(key),
+    release: key => peers.release(key),
+    save: saveShare,
+    deliver,
+    sendVerdict,
+    ownTools: OWN_TOOLS,
+    cwd: projectDir,
+    host: hostname(),
+    inbound: channelEnabled(),
+  })
 }
 
 function getSlack(): SlackClient {
@@ -164,12 +204,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           const r = await share.invite(args.invite ?? [])
           return text(share.summary() + (r ? '\n' + r : ''))
         }
-        share = new Share(getSlack(), config, {
-          connect: () => getSlack().connect(route),
-          claim: key => peers.claim(key),
-          release: key => peers.release(key),
-          deliver,
-          sendVerdict, ownTools: OWN_TOOLS, cwd: projectDir, host: hostname(), inbound: channelEnabled() })
+        share = newShare()
         const result = await share.start({ channel: args.channel, invite: args.invite ?? [], topic: args.topic })
         return text(result)
       }
@@ -200,8 +235,25 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
   }
 })
 
-mcp.oninitialized = () => log('mcp initialized', { client: mcp.getClientVersion(), caps: mcp.getClientCapabilities() })
+mcp.oninitialized = () => {
+  log('mcp initialized', { client: mcp.getClientVersion() })
+  void maybeResume()
+}
 await mcp.connect(new StdioServerTransport())
+
+/** A resumed conversation whose share ended when its session exited picks the thread back up. */
+async function maybeResume() {
+  const rec = loadShare()
+  if (!rec?.endedAt || Date.now() - rec.endedAt > RESUME_WINDOW_MS) return
+  if (missingConfig(config).length || rec.hostUser !== config.hostUser || !resumedConversation()) return
+  try {
+    share = newShare()
+    await share.resume(rec)
+  } catch (err) {
+    log('resume failed', err)
+    share = null
+  }
+}
 log('mcp connected')
 
 // ---- shutdown: mark the thread ended so people aren't talking to a dead session ----
@@ -213,7 +265,7 @@ async function shutdown(reason: string) {
   log('shutting down:', reason)
   setTimeout(() => process.exit(0), 4000).unref()
   try {
-    if (share?.active) await share.stop('The host\'s Claude Code session ended.')
+    if (share?.active) await share.stop("The host's Claude Code session ended. If they resume it (claude --continue), this thread picks back up.", { resumable: true })
   } catch (err) {
     log('stop on shutdown failed', err)
   }
