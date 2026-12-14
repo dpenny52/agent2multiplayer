@@ -1,0 +1,23 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx tsc --noEmit
+      - run: bun test
+      - name: Stand-in server answers without Bun
+        run: |
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+            '{"method":"tools/call","params":{"name":"hook_event","arguments":{"id":"x"}},"jsonrpc":"2.0","id":2}' \
+            | MULTIPLAYER_TEST_NO_BUN=1 sh bin/start.sh 2>/dev/null | grep -c '"id":2' | grep -q 1
