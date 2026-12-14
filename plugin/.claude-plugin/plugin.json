@@ -1,7 +1,19 @@
 {
   "name": "multiplayer",
   "description": "Multiplayer mode for Claude Code: share a local terminal session into a Slack thread.",
-  "version": "0.1.0",
-  "author": { "name": "dpenny52" },
-  "keywords": ["slack", "multiplayer", "channel", "mcp", "collaboration"]
+  "version": "0.2.0",
+  "author": {
+    "name": "dpenny52"
+  },
+  "keywords": [
+    "slack",
+    "multiplayer",
+    "channel",
+    "mcp",
+    "collaboration"
+  ],
+  "icon": ".claude-plugin/icon.png",
+  "homepage": "https://github.com/dpenny52/agent2multiplayer",
+  "repository": "https://github.com/dpenny52/agent2multiplayer",
+  "license": "MIT"
 }

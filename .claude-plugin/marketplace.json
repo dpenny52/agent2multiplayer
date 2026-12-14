@@ -1,12 +1,16 @@
 {
   "name": "agent2multiplayer",
-  "owner": { "name": "dpenny52" },
+  "owner": {
+    "name": "dpenny52"
+  },
   "plugins": [
     {
       "name": "multiplayer",
       "description": "Share your local Claude Code terminal session into a Slack thread. Teammates chat in the thread, Claude answers in the same session, and everything streams live, Claude Tag style.",
       "source": "./plugin",
-      "category": "productivity"
+      "category": "productivity",
+      "version": "0.2.0"
     }
-  ]
+  ],
+  "description": "Multiplayer mode for Claude Code: share a local terminal session into a Slack thread."
 }
