@@ -14,7 +14,7 @@ Claude Code runs on your machine with your repo, your tools and your shell. Some
 
 ## Quick start
 
-You need [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`) and a Slack workspace where you can create apps.
+You need macOS or Linux, [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), and a Slack workspace where you can create apps.
 
 **1. Install the plugin** (in Claude Code):
 
@@ -22,22 +22,21 @@ You need [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`) and 
 /plugin install multiplayer --marketplace dpenny52/agent2multiplayer
 ```
 
-**2. Start Claude Code with the Slack channel turned on.** Channels are a Claude Code research preview, so for now this takes a flag. An alias saves typing:
-
-```sh
-alias claude-mp='claude --dangerously-load-development-channels plugin:multiplayer@agent2multiplayer'
-claude-mp
-```
-
-(Confirm the one-time "local development" prompt.)
-
-**3. Connect Slack, once:**
+**2. Connect Slack, once:**
 
 ```
 /multiplayer:setup
 ```
 
-This opens Slack's *create app* page with everything pre-filled (pick your workspace → **Create** → **Install to Workspace**), then asks for two tokens in a form. The tokens go straight to `~/.claude/channels/slack-multiplayer/.env`; Claude never sees them. It finds your Slack account from your git email and joins your default channel for you.
+This opens Slack's *create app* page with everything pre-filled (pick your workspace → **Create** → **Install to Workspace**), then asks for two tokens in a form. The tokens go straight to `~/.claude/channels/slack-multiplayer/.env`; Claude never sees them. It finds your Slack account from your git email, joins your default channel for you, and offers to add a `claude-mp` command to your shell.
+
+**3. Start Claude Code with the Slack channel turned on.** Channels are a Claude Code research preview, so for now Slack messages only reach sessions started with a flag. That's what `claude-mp` is:
+
+```sh
+claude-mp            # = claude --dangerously-load-development-channels plugin:multiplayer@agent2multiplayer
+```
+
+(Confirm the "local development" prompt.) On a Team or Enterprise plan, an admin can add `multiplayer@agent2multiplayer` to [`allowedChannelPlugins`](https://code.claude.com/docs/en/channels#restrict-which-channel-plugins-can-run); then plain `claude --channels plugin:multiplayer@agent2multiplayer` works, no prompt.
 
 **4. Share:**
 
@@ -84,7 +83,7 @@ The plugin is a Claude Code [channel](https://code.claude.com/docs/en/channels):
 
 ## Troubleshooting
 
-- **Slack messages don't reach Claude:** the session wasn't started with the channel flag. Use `claude-mp` (see step 2).
+- **Slack messages don't reach Claude:** the session wasn't started with the channel flag. Use `claude-mp` (see step 3).
 - **"The agentic app experience is changing" banner** in Slack's app settings (apps made from an older version of the manifest): turn off *Agents → Mark this app as an agent app*. The plugin doesn't need it.
 - **Logs:** `~/.claude/channels/slack-multiplayer/server.log`.
 - **Private channel:** `/invite @claude-mp` in it first (the bot can only auto-join public channels).

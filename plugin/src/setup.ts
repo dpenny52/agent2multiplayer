@@ -2,8 +2,9 @@
 // possible. Tokens are collected through an MCP elicitation form, so they go
 // straight to this server's config file and never pass through Claude's context.
 
-import { readFileSync, writeFileSync, mkdirSync } from 'fs'
-import { join, dirname } from 'path'
+import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'fs'
+import { homedir } from 'os'
+import { join, dirname, basename } from 'path'
 import { spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -63,6 +64,40 @@ async function ask(mcp: Server, message: string, fields: Form, required: string[
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(res.content ?? {})) if (typeof v === 'string') out[k] = v.trim()
   return out
+}
+
+const ALIAS_LINE = `alias claude-mp='${LAUNCH_COMMAND}'`
+
+/** Add `alias claude-mp=…` to the user's shell config, if they want it. Returns a status line. */
+async function offerAlias(mcp: Server): Promise<string | undefined> {
+  const shell = basename(process.env.SHELL ?? '')
+  const rc =
+    process.env.SLACK_MP_RC_FILE ??
+    (shell === 'zsh' ? join(homedir(), '.zshrc') : shell === 'bash' ? join(homedir(), '.bashrc') : undefined)
+  if (!rc) return undefined
+  let current = ''
+  try {
+    current = readFileSync(rc, 'utf8')
+  } catch {}
+  if (/alias claude-mp=/.test(current)) return '✓ You already have a `claude-mp` alias.'
+  const res: any = await mcp
+    .elicitInput({
+      mode: 'form',
+      message: `Slack messages only reach sessions started with a long flag. Add a short \`claude-mp\` command for it to ${rc.replace(homedir(), '~')}?`,
+      requestedSchema: {
+        type: 'object',
+        properties: { add_alias: { type: 'boolean', title: 'Add the claude-mp alias', default: true } },
+        required: ['add_alias'],
+      },
+    } as any)
+    .catch(() => null)
+  if (res?.action !== 'accept' || !res.content?.add_alias) return undefined
+  try {
+    appendFileSync(rc, `${current.endsWith('\n') || !current ? '' : '\n'}\n# Claude Code multiplayer: Slack messages reach sessions started with this\n${ALIAS_LINE}\n`)
+    return `✓ Added \`claude-mp\` to ${rc.replace(homedir(), '~')}.`
+  } catch (err) {
+    return `! Couldn't write ${rc}: ${String(err)}. Add this yourself: ${ALIAS_LINE}`
+  }
 }
 
 export interface SetupResult {
@@ -214,8 +249,14 @@ export async function runSetup(mcp: Server, config: Config, cwd: string, opts: {
   }
 
   lines.push('', `Config saved to ${ENV_FILE}.`)
+  // ---- 4. offer a `claude-mp` alias for the launch command
+  const alias = await offerAlias(mcp)
+  if (alias) lines.push(alias)
+
   if (channelEnabled() === true) {
     lines.push('', '✓ This session can receive Slack messages. Run /multiplayer:share @teammate to start.')
+  } else if (alias?.startsWith('✓')) {
+    lines.push('', 'Open a new terminal and start Claude Code with `claude-mp` (add --continue to keep this conversation), then run /multiplayer:share @teammate.')
   } else {
     lines.push(
       '',
