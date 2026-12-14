@@ -184,6 +184,8 @@ export class Share {
   async stop(reason: string) {
     if (!this.active) return
     this.active = false
+    if (this.pump) clearInterval(this.pump)
+    this.pump = null
     try {
       await this.mirror.turnEnd()
       for (const [id] of this.pendingPerms) await this.closePerm(id, '⌛ Expired: the session stopped sharing.')
@@ -279,18 +281,71 @@ export class Share {
 
   // ---------------------------------------------------------------- outbound (hooks → Slack)
 
+  /** Tools that are plumbing, not work worth a card. */
+  private static HIDDEN_TOOLS = new Set(['SubagentHandback'])
+
   private isOwnTool(name: string): boolean {
+    if (Share.HIDDEN_TOOLS.has(name)) return true
     const m = name.match(/^mcp__(.+)__([^_].*)$/)
     return !!m && m[1].includes('slack') && this.deps.ownTools.has(m[2])
   }
 
-  /** New assistant text from the transcript (narration between tool calls). */
+  /**
+   * Pull new assistant text from the transcript (narration between tool calls) and
+   * notice Esc interrupts, which don't fire any hook. Runs on every hook and on a
+   * timer while a turn is in progress.
+   */
   private flushText() {
-    if (!this.tail) return
-    for (const t of this.tail.readNewAssistantText()) this.mirror.text(t)
+    if (!this.tail || !this.active) return
+    const { texts, interrupted } = this.tail.read()
+    for (const t of texts) this.mirror.text(t)
+    if (interrupted && this.turnActive) this.endTurn(undefined, true)
   }
 
+  private turnActive = false
+  private pump: ReturnType<typeof setInterval> | null = null
+
+  private beginTurn() {
+    this.turnActive = true
+    if (!this.pump) {
+      this.pump = setInterval(() => this.flushText(), 1500)
+      ;(this.pump as any).unref?.()
+    }
+  }
+
+  private endTurn(finalText?: string, interrupted = false) {
+    this.turnActive = false
+    if (this.pump) clearInterval(this.pump)
+    this.pump = null
+    if (interrupted) this.mirror.text('_⏹️ Interrupted_')
+    this.mirror.turnEnd(finalText)
+    this.resolveStalePerms()
+    this.markAnswered(interrupted)
+  }
+
+  /** Hook events are handled strictly in order, even when one has to wait on the transcript. */
+  private hookQueue: Promise<void> = Promise.resolve()
+
   onHook(args: Record<string, unknown>) {
+    this.hookQueue = this.hookQueue.then(() => this.handleHook(args)).catch(err => log('hook handling failed', err))
+  }
+
+  /**
+   * The transcript is written a moment after hooks fire, so text Claude wrote just
+   * before a tool call may not be there yet. Wait (briefly) until the tool_use entry
+   * shows up, flushing any text before it, so the thread reads in the right order.
+   */
+  private async catchUpTo(toolUseId: string) {
+    const deadline = Date.now() + 2000
+    while (this.tail && !this.tail.seenToolUses.has(toolUseId) && Date.now() < deadline) {
+      this.flushText()
+      if (this.tail.seenToolUses.has(toolUseId)) break
+      await new Promise(r => setTimeout(r, 100))
+    }
+    this.flushText()
+  }
+
+  private async handleHook(args: Record<string, unknown>) {
     const s = (k: string): string | undefined => {
       const v = args[k]
       return typeof v === 'string' && v && !v.startsWith('${') ? v : undefined
@@ -303,20 +358,24 @@ export class Share {
     }
     const toolName = s('tool_name') ?? ''
     const toolId = s('tool_use_id') ?? `${toolName}-${Date.now()}`
-    log('hook', event, toolName, toolId, { ti: typeof args.tool_input, tiv: String(JSON.stringify(args.tool_input)).slice(0, 120), tr: String(JSON.stringify(args.tool_response)).slice(0, 120), lam: String(args.last_assistant_message).slice(0, 80), prompt: String(args.prompt).slice(0, 60) })
+    log('hook', event, toolName, toolId)
 
     switch (event) {
       case 'UserPromptSubmit': {
         const prompt = s('prompt')?.trim()
         if (!prompt) return
-        if (prompt.startsWith('<channel')) {
-          // A Slack message starting a turn; it's already visible in the thread.
+        if (/^<[a-z][\w-]*[\s>]/i.test(prompt)) {
+          // Not typed by the host: a Slack message (<channel>, already in the thread),
+          // a background subagent's report (<agent-message>), a task notification…
           this.tail?.readNewAssistantText()
+          this.suppressTurn = false
+          this.beginTurn()
           return
         }
         if (/^\/(multiplayer:)?(un)?share\b/.test(prompt)) return
         this.suppressTurn = false
         this.tail?.readNewAssistantText() // drop leftovers from before this turn
+        this.beginTurn()
         this.mirror.post(`🖥️ ${this.hostName} (terminal): ${clip(prompt, 200)}`, {
           blocks: [
             {
@@ -331,9 +390,13 @@ export class Share {
       }
       case 'PreToolUse': {
         if (this.suppressTurn || this.isOwnTool(toolName)) return
-        this.flushText()
+        this.beginTurn()
+        const sub = !!s('agent_id') // a subagent's tool call: never in the main transcript
+        if (s('tool_use_id') && !sub) await this.catchUpTo(toolId)
+        else this.flushText()
         const input = parseMaybeJson(args.tool_input)
         const t = describeTool(toolName, input, this.deps.cwd)
+        if (sub) t.title = clip('↳ ' + t.title, 200)
         this.toolNames.set(toolId, t.title)
         this.mirror.toolStart(toolId, t.title, t.details)
         return
@@ -357,21 +420,19 @@ export class Share {
           return
         }
         this.flushText()
-        this.mirror.turnEnd(s('last_assistant_message'))
-        this.resolveStalePerms()
-        this.markAnswered()
+        this.endTurn(s('last_assistant_message'))
         return
       }
     }
   }
 
   /** Claude finished a turn: flip 👀 to ✅ on the Slack messages it was answering. */
-  private markAnswered() {
+  private markAnswered(interrupted = false) {
     const done = this.receipts.splice(0)
     for (const ts of done) {
       void (async () => {
         await this.slack.call('reactions.remove', { channel: this.channel, timestamp: ts, name: 'eyes' }).catch(() => {})
-        await this.slack.call('reactions.add', { channel: this.channel, timestamp: ts, name: 'white_check_mark' }).catch(() => {})
+        if (!interrupted) await this.slack.call('reactions.add', { channel: this.channel, timestamp: ts, name: 'white_check_mark' }).catch(() => {})
       })()
     }
   }
@@ -565,6 +626,7 @@ export class Share {
     this.receipts.push(ev.ts)
     this.suppressTurn = false
     this.mirror.working()
+    this.beginTurn()
     await this.deps.deliver(content, { user: name, user_id: user, ts: ev.ts })
     log('delivered', { from: name, chars: content.length })
   }

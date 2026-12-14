@@ -6,6 +6,8 @@ import { openSync, readSync, fstatSync, closeSync } from 'fs'
 export class TranscriptTail {
   private offset = -1
   private partial = ''
+  /** tool_use ids seen in assistant entries, so callers can wait for text that precedes a tool call. */
+  readonly seenToolUses = new Set<string>()
 
   constructor(public readonly path: string) {}
 
@@ -26,12 +28,17 @@ export class TranscriptTail {
 
   /** Assistant text blocks (main thread only, not subagents) added since the last call. */
   readNewAssistantText(): string[] {
+    return this.read().texts
+  }
+
+  /** New main-thread assistant text, and whether the user interrupted (Esc) since the last call. */
+  read(): { texts: string[]; interrupted: boolean } {
     if (this.offset < 0) this.seekToEnd()
     let fd: number
     try {
       fd = openSync(this.path, 'r')
     } catch {
-      return []
+      return { texts: [], interrupted: false }
     }
     let chunk = ''
     try {
@@ -40,9 +47,9 @@ export class TranscriptTail {
         // File was replaced or truncated; start over from its current end.
         this.offset = size
         this.partial = ''
-        return []
+        return { texts: [], interrupted: false }
       }
-      if (size === this.offset) return []
+      if (size === this.offset) return { texts: [], interrupted: false }
       const buf = Buffer.alloc(size - this.offset)
       readSync(fd, buf, 0, buf.length, this.offset)
       this.offset = size
@@ -53,6 +60,7 @@ export class TranscriptTail {
     const lines = (this.partial + chunk).split('\n')
     this.partial = lines.pop() ?? ''
     const texts: string[] = []
+    let interrupted = false
     for (const line of lines) {
       if (!line.trim()) continue
       let entry: any
@@ -61,13 +69,22 @@ export class TranscriptTail {
       } catch {
         continue
       }
-      if (entry?.type !== 'assistant' || entry.isSidechain) continue
-      const content = entry.message?.content
-      if (!Array.isArray(content)) continue
+      if (entry?.isSidechain) continue
+      const content = entry?.message?.content
+      if (entry?.type === 'user') {
+        const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
+        if (blocks.some((b: any) => b?.type === 'text' && /^\[Request interrupted by user/.test(b.text ?? ''))) interrupted = true
+        continue
+      }
+      if (entry?.type !== 'assistant' || !Array.isArray(content)) continue
       for (const block of content) {
         if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) texts.push(block.text)
+        if (block?.type === 'tool_use' && typeof block.id === 'string') {
+          this.seenToolUses.add(block.id)
+          if (this.seenToolUses.size > 500) this.seenToolUses.delete(this.seenToolUses.values().next().value!)
+        }
       }
     }
-    return texts
+    return { texts, interrupted }
   }
 }

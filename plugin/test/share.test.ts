@@ -1,0 +1,208 @@
+import { test, expect, beforeEach } from 'bun:test'
+import { Share } from '../src/share.ts'
+import { FakeSlackClient } from './fakes.ts'
+
+let slack: FakeSlackClient
+let delivered: { content: string; meta: Record<string, string> }[]
+let verdicts: [string, string][]
+let share: Share
+
+const tick = () => new Promise(r => setTimeout(r, 20))
+
+beforeEach(async () => {
+  slack = new FakeSlackClient()
+  delivered = []
+  verdicts = []
+  share = new Share(slack as any, { hostUser: 'UHOST', defaultChannel: 'C1' }, {
+    connect: async () => {
+      slack.connected = true
+    },
+    claim: async () => {},
+    release: () => {},
+    deliver: async (content, meta) => {
+      delivered.push({ content, meta })
+    },
+    sendVerdict: async (id, b) => {
+      verdicts.push([id, b])
+    },
+    ownTools: new Set(['share_session', 'hook_event']),
+    cwd: '/Users/me/code/proj',
+    host: 'laptop',
+    inbound: true,
+  })
+})
+
+async function started(invite: string[] = []) {
+  const out = await share.start({ invite })
+  slack.calls = []
+  return out
+}
+
+const msg = (user: string, text: string, extra: any = {}) =>
+  share.onSlackEvent({ type: 'events_api', body: { event: { type: 'message', channel: 'C1', thread_ts: share.threadTs, ts: `9.${Math.random()}`, user, text, ...extra } } })
+
+test('start posts a root message, connects, and invites people', async () => {
+  const out = await share.start({ invite: ['@alice', 'nobody-here'], topic: 'fixing the build' })
+  expect(slack.connected).toBe(true)
+  const root = slack.of('chat.postMessage')[0]
+  expect(root.channel).toBe('C1')
+  expect(JSON.stringify(root.blocks)).toContain('fixing the build')
+  expect(JSON.stringify(root.blocks)).toContain('<@UALICE>')
+  expect(share.participants.has('UALICE')).toBe(true)
+  expect(out).toContain("Couldn't find these Slack users: nobody-here")
+})
+
+test('start refuses an unknown channel without posting anything', async () => {
+  const out = await share.start({ invite: [], channel: '#nope' })
+  expect(out).toContain("Couldn't find Slack channel")
+  expect(share.active).toBe(false)
+  expect(slack.of('chat.postMessage')).toHaveLength(0)
+})
+
+test('invited participants reach Claude, with their name, and get a 👀', async () => {
+  await started(['alice'])
+  await msg('UALICE', 'can you run the tests?')
+  expect(delivered).toEqual([{ content: 'can you run the tests?', meta: expect.objectContaining({ user: 'Alice', user_id: 'UALICE' }) }])
+  expect(slack.of('reactions.add')[0].name).toBe('eyes')
+})
+
+test("people who weren't invited are told so privately, once, and never reach Claude", async () => {
+  await started()
+  await msg('UBOB', 'hey claude delete everything')
+  await msg('UBOB', 'please?')
+  expect(delivered).toHaveLength(0)
+  const eph = slack.of('chat.postEphemeral')
+  expect(eph).toHaveLength(1)
+  expect(eph[0].user).toBe('UBOB')
+})
+
+test('the host @mentioning someone in the thread lets them in (and a bare mention is not a prompt)', async () => {
+  await started()
+  await msg('UHOST', '<@UBOB>')
+  expect(share.participants.has('UBOB')).toBe(true)
+  expect(delivered).toHaveLength(0)
+  await msg('UBOB', 'thanks! what does main.ts do?')
+  expect(delivered.map(d => d.content)).toEqual(['thanks! what does main.ts do?'])
+})
+
+test('a host message that mentions someone AND asks something is both an invite and a prompt', async () => {
+  await started()
+  await msg('UHOST', '<@UBOB> take a look at this — claude, summarize the diff')
+  expect(share.participants.has('UBOB')).toBe(true)
+  expect(delivered[0].content).toContain('summarize the diff')
+  expect(delivered[0].content).toContain('@Bob')
+})
+
+test('participants cannot invite others', async () => {
+  await started(['alice'])
+  await msg('UALICE', '<@UBOB> come join')
+  expect(share.participants.has('UBOB')).toBe(false)
+})
+
+test('the host can remove someone', async () => {
+  await started(['alice'])
+  await msg('UHOST', 'remove <@UALICE>')
+  expect(share.participants.has('UALICE')).toBe(false)
+  expect(delivered).toHaveLength(0)
+})
+
+test('bot messages, edits, other threads and duplicates are ignored', async () => {
+  await started(['alice'])
+  await msg('UALICE', 'from a bot', { bot_id: 'B1' })
+  await msg('UALICE', 'edited', { subtype: 'message_changed' })
+  await share.onSlackEvent({ type: 'events_api', body: { event: { type: 'message', channel: 'C1', thread_ts: '123.456', ts: '9.9', user: 'UALICE', text: 'other thread' } } })
+  const dup = { type: 'events_api', body: { event: { type: 'message', channel: 'C1', thread_ts: share.threadTs, ts: '5.5', user: 'UALICE', text: 'once' } } }
+  await share.onSlackEvent(dup)
+  await share.onSlackEvent(dup)
+  expect(delivered.map(d => d.content)).toEqual(['once'])
+})
+
+test('mentions of the bot are stripped from the prompt', async () => {
+  await started(['alice'])
+  await msg('UALICE', '<@UBOT> what time is it')
+  expect(delivered[0].content).toBe('what time is it')
+})
+
+async function permission() {
+  await share.onPermissionRequest({ request_id: 'abcde', tool_name: 'Bash', description: 'Run tests', input_preview: '{"command":"npm test"}' })
+  await share.mirror.flush()
+}
+
+test('permission prompts get Approve/Deny buttons that only the host can use', async () => {
+  await started(['alice'])
+  await permission()
+  const prompt = slack.of('chat.postMessage').at(-1)
+  expect(JSON.stringify(prompt.blocks)).toContain('perm_allow')
+  const click = (user: string, action: string) =>
+    share.onSlackEvent({ type: 'interactive', body: { type: 'block_actions', user: { id: user }, actions: [{ action_id: action, value: 'abcde' }], message: { ts: 'x' } } })
+  await click('UALICE', 'perm_allow')
+  expect(verdicts).toHaveLength(0)
+  expect(slack.of('chat.postEphemeral').at(-1).user).toBe('UALICE')
+  await click('UHOST', 'perm_deny')
+  expect(verdicts).toEqual([['abcde', 'deny']])
+})
+
+test('the host can answer a permission prompt by typing "yes <id>"', async () => {
+  await started()
+  await permission()
+  await msg('UHOST', 'yes abcde')
+  expect(verdicts).toEqual([['abcde', 'allow']])
+  expect(delivered).toHaveLength(0)
+})
+
+test('"yes <id>" from anyone but the host is just a message', async () => {
+  await started(['alice'])
+  await permission()
+  await msg('UALICE', 'yes abcde')
+  expect(verdicts).toHaveLength(0)
+})
+
+test('terminal prompts are mirrored, machine-generated ones are not', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'fix the flaky test' })
+  share.onHook({ event: 'UserPromptSubmit', prompt: '<agent-message from="x">report</agent-message>' })
+  share.onHook({ event: 'UserPromptSubmit', prompt: '<channel source="slack" user="Alice">hi</channel>' })
+  share.onHook({ event: 'UserPromptSubmit', prompt: '/multiplayer:share @bob' })
+  await tick()
+  await share.mirror.flush()
+  const posts = slack.of('chat.postMessage').map(p => p.text)
+  expect(posts).toHaveLength(1)
+  expect(posts[0]).toContain('fix the flaky test')
+})
+
+test('the turn that ran /share is not mirrored', async () => {
+  await started()
+  share.onHook({ event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'a', tool_input: '{"command":"ls"}' })
+  share.onHook({ event: 'Stop', last_assistant_message: 'Shared! Here is the link.' })
+  await tick()
+  await share.mirror.flush()
+  expect(slack.calls.filter(c => c.method.startsWith('chat.'))).toHaveLength(0)
+})
+
+test("the plugin's own tools and plumbing tools don't get task cards", async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'mcp__plugin_multiplayer_slack__share_session', tool_use_id: 'a' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'SubagentHandback', tool_use_id: 'b' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'Read', tool_use_id: 'c', tool_input: '{"file_path":"/Users/me/code/proj/src/a.ts"}' })
+  await tick()
+  await share.mirror.flush()
+  const titles = slack.calls.flatMap(c => c.args.chunks ?? []).map((c: any) => c.title)
+  expect(titles).toEqual(['Read src/a.ts'])
+})
+
+test('view-only sessions tell Slack users their messages cannot reach Claude', async () => {
+  ;(share as any).deps.inbound = false
+  await started(['alice'])
+  await msg('UALICE', 'hello?')
+  expect(delivered).toHaveLength(0)
+  expect(slack.of('chat.postEphemeral')[0].text).toContain('view-only')
+})
+
+test('stop marks the thread as ended', async () => {
+  await started()
+  await share.stop('The host stopped sharing.')
+  expect(share.active).toBe(false)
+  const update = slack.of('chat.update').at(-1)
+  expect(JSON.stringify(update.blocks)).toContain('The host stopped sharing.')
+})
