@@ -389,12 +389,24 @@ test("a message sent while Claude is busy keeps its 👀 until the turn that ans
   await started(['alice', 'bob'])
   await msg('UALICE', 'first question', { ts: '1.1' })
   await msg('UBOB', 'second question, mid-turn', { ts: '1.2' })
+  const checked = () => slack.of('reactions.add').filter(a => a.name === 'white_check_mark').map(a => a.timestamp)
+  // Not injected before the turn ended: stays 👀.
   share.onHook({ event: 'Stop', last_assistant_message: 'answered alice' })
   await tick()
-  const checked = () => slack.of('reactions.add').filter(a => a.name === 'white_check_mark').map(a => a.timestamp)
   expect(checked()).toEqual(['1.1'])
-  share.onHook({ event: 'UserPromptSubmit', prompt: '<channel source="slack" user="Bob">second question</channel>' })
+  // Delivered as the next turn.
+  share.onHook({ event: 'UserPromptSubmit', prompt: '<channel source="slack" user="Bob" ts="1.2">second question</channel>' })
   share.onHook({ event: 'Stop', last_assistant_message: 'answered bob' })
   await tick()
   expect(checked()).toEqual(['1.1', '1.2'])
+})
+
+test('a message injected into the running turn is ✅ when that turn ends', async () => {
+  await started(['alice', 'bob'])
+  await msg('UALICE', 'first', { ts: '2.1' })
+  await msg('UBOB', 'second, mid-turn', { ts: '2.2' })
+  share.onHook({ event: 'UserPromptSubmit', prompt: '<channel source="slack" user="Bob" ts="2.2">second</channel>' })
+  share.onHook({ event: 'Stop', last_assistant_message: 'both answered' })
+  await tick()
+  expect(slack.of('reactions.add').filter(a => a.name === 'white_check_mark').map(a => a.timestamp).sort()).toEqual(['2.1', '2.2'])
 })

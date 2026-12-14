@@ -9,7 +9,7 @@
       "description": "Share your local Claude Code terminal session into a Slack thread. Teammates chat in the thread, Claude answers in the same session, and everything streams live, Claude Tag style.",
       "source": "./plugin",
       "category": "productivity",
-      "version": "0.4.3"
+      "version": "0.4.4"
     }
   ],
   "description": "Multiplayer mode for Claude Code: share a local terminal session into a Slack thread."

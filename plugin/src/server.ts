@@ -32,7 +32,7 @@ const config = readConfig()
 log('starting', { cwd: process.cwd(), project: process.env.CLAUDE_PROJECT_DIR, hasBot: !!config.botToken, hasApp: !!config.appToken })
 
 const mcp = new Server(
-  { name: 'slack', version: '0.4.3' },
+  { name: 'slack', version: '0.4.4' },
   {
     capabilities: {
       tools: {},

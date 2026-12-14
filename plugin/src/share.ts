@@ -113,8 +113,19 @@ export class Share {
   private pendingPerms = new Map<string, PendingPerm>()
   /** Slack messages Claude is answering in the current turn (👀 → ✅ when it ends). */
   private receipts: string[] = []
-  /** Messages that arrived mid-turn: Claude Code queues them for the next turn. */
+  /** Messages that arrived mid-turn and haven't reached Claude yet (Claude Code queues them). */
   private nextReceipts: string[] = []
+
+  /**
+   * Claude just received queued Slack messages (mid-turn or as a new turn): the
+   * <channel ts="…"> tags say which ones, so those are now being answered.
+   */
+  private messagesArrived(prompt: string) {
+    const arrived = new Set([...prompt.matchAll(/<channel\b[^>]*\bts="([\d.]+)"/g)].map(m => m[1]))
+    const still: string[] = []
+    for (const ts of this.nextReceipts) (arrived.has(ts) ? this.receipts : still).push(ts)
+    this.nextReceipts = still
+  }
   /** tool_use_id → tool name, so PostToolUse can find the task title. */
   private toolNames = new Map<string, string>()
 
@@ -513,6 +524,7 @@ export class Share {
           // Not typed by the host: a Slack message (<channel>, already in the thread),
           // a background subagent's report (<agent-message>), a task notification…
           this.settlePreviousTurn()
+          this.messagesArrived(prompt)
           this.suppressTurn = false
           this.beginTurn()
           return
@@ -578,8 +590,6 @@ export class Share {
   /** Claude finished a turn: flip 👀 to ✅ on the Slack messages it was answering. */
   private markAnswered(interrupted = false) {
     const done = this.receipts.splice(0)
-    // Messages queued during this turn are what the next turn is about.
-    this.receipts.push(...this.nextReceipts.splice(0))
     for (const ts of done) {
       void (async () => {
         await this.slack.call('reactions.remove', { channel: this.channel, timestamp: ts, name: 'eyes' }).catch(() => {})
