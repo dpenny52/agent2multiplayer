@@ -43,3 +43,13 @@ test('events are routed by channel + thread', () => {
   expect(threadKeyOf({ type: 'events_api', body: { event: { channel: 'C1', ts: '1.2' } } })).toBeUndefined()
   expect(threadKeyOf({ type: 'interactive', body: { channel: { id: 'C1' }, container: { thread_ts: '1.2' } } })).toBe('C1:1.2')
 })
+
+test("Claude's questions and plans are readable in the thread", () => {
+  const q = describeTool('AskUserQuestion', {
+    questions: [{ question: 'Which database?', options: [{ label: 'Postgres', description: 'safe default' }, { label: 'SQLite' }] }],
+  })
+  expect(q.title).toBe('❓ Which database? (answer in the terminal)')
+  expect(q.details).toContain('• Postgres — safe default')
+  expect(q.details).toContain('• SQLite')
+  expect(describeTool('ExitPlanMode', { plan: '1. do it' }).details).toBe('1. do it')
+})

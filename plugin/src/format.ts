@@ -82,6 +82,23 @@ export function describeTool(name: string, input: Record<string, unknown> | unde
     case 'TodoWrite':
       title = 'Update plan'
       break
+    case 'AskUserQuestion': {
+      // Claude is asking the host something; show it so the thread can weigh in.
+      const qs = Array.isArray(i.questions) ? (i.questions as any[]) : []
+      const first = qs[0]
+      title = `❓ ${str(first?.question) || 'Claude has a question'} (answer in the terminal)`
+      details = qs
+        .map(q => [str(q?.question), ...(Array.isArray(q?.options) ? q.options : []).map((o: any) => `• ${str(o?.label)}${o?.description ? ` — ${str(o.description)}` : ''}`)].join('\n'))
+        .join('\n\n') || undefined
+      break
+    }
+    case 'ExitPlanMode':
+      title = '📋 Plan ready for review'
+      details = str(i.plan) ? clip(str(i.plan), DETAIL_MAX) : undefined
+      break
+    case 'EnterPlanMode':
+      title = 'Switch to plan mode'
+      break
     case 'Skill':
       title = `Use skill ${str(i.skill) || str(i.command)}`
       break
@@ -110,6 +127,10 @@ export function describeResult(name: string, response: unknown): string | undefi
     return out.trim() ? '```\n' + clipTail(out, OUTPUT_MAX - 8) + '\n```' : undefined
   }
   if (name === 'Read' || name === 'Write' || name === 'Edit' || name === 'MultiEdit') return undefined
+  if (name === 'AskUserQuestion' && r.answers && typeof r.answers === 'object') {
+    const answers = Object.values(r.answers as Record<string, unknown>).map(String).filter(Boolean)
+    return answers.length ? `Answer: ${clip(answers.join('; '), OUTPUT_MAX - 10)}` : undefined
+  }
   if (name === 'Grep' && typeof r.numFiles === 'number') return `${r.numFiles} file${r.numFiles === 1 ? '' : 's'}`
   if (name === 'Glob' && typeof r.numFiles === 'number') return `${r.numFiles} file${r.numFiles === 1 ? '' : 's'}`
   return undefined
