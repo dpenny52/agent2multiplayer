@@ -4,18 +4,9 @@
 
 **Share your local Claude Code terminal session into a Slack thread.** Teammates chat in the thread, Claude answers them in the *same* session on your laptop (same context, same files), and everything streams into Slack live, Claude Tag style: task cards for every tool call, Claude's narration, and the final answer.
 
-```
-you, in the terminal                      #dev in Slack
-────────────────────                      ─────────────────────────────────────────────
-> /multiplayer:share @alice               🖥️ Doug is sharing a live Claude Code session
-  Shared to #dev: https://…                  📁 api · 🌿 fix-auth
-                                             Can talk to Claude: @Doug @Alice
-                                          ├─ Alice: why is the login test flaky?  👀→✅
-← slack · Alice: why is the login…        ├─ claude-mp
-⏺ Read(tests/login.test.ts)               │    ✓ Read tests/login.test.ts
-⏺ Bash(npm test -- login)                 │    ✓ Run the login tests
-  …                                       │    It's racing the session cleanup…
-```
+<img src="assets/demo-thread.png" width="520" alt="A Slack thread: Doug asks Claude why the pagination tests fail; Claude's tool calls stream in as task cards, a Bash approval prompt is approved from Slack, Claude finds an off-by-one, fixes it after Doug says go ahead, and the tests pass.">
+
+*A real thread: the question came from Slack, Claude ran in a terminal on a laptop, and both tool approvals were clicked in Slack.*
 
 ## Why
 
