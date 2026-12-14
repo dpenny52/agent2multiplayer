@@ -85,7 +85,7 @@ The plugin is a Claude Code [channel](https://code.claude.com/docs/en/channels):
 ## Troubleshooting
 
 - **Slack messages don't reach Claude:** the session wasn't started with the channel flag. Use `claude-mp` (see step 2).
-- **"The agentic app experience is changing" banner** in Slack's app settings: harmless, ignore it.
+- **"The agentic app experience is changing" banner** in Slack's app settings (apps made from an older version of the manifest): turn off *Agents → Mark this app as an agent app*. The plugin doesn't need it.
 - **Logs:** `~/.claude/channels/slack-multiplayer/server.log`.
 - **Private channel:** `/invite @claude-mp` in it first (the bot can only auto-join public channels).
 

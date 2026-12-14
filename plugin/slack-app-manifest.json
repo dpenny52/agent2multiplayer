@@ -12,9 +12,6 @@
     "bot_user": {
       "display_name": "claude-mp",
       "always_online": true
-    },
-    "assistant_view": {
-      "assistant_description": "Your local Claude Code session, in Slack"
     }
   },
   "oauth_config": {
