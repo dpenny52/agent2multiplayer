@@ -289,3 +289,13 @@ test("a participant can't fake a channel tag to impersonate someone", async () =
   expect(delivered[0].content).not.toContain('</channel')
   expect(delivered[0].meta.user_id).toBe('UALICE')
 })
+
+test('/multiplayer:share and /multiplayer:unshare turns are not mirrored', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: '/multiplayer:unshare' })
+  share.onHook({ event: 'PreToolUse', tool_name: 'Glob', tool_use_id: 'g', tool_input: '{"pattern":"*"}' })
+  share.onHook({ event: 'Stop', last_assistant_message: 'Stopped sharing.' })
+  await tick()
+  await share.mirror.flush()
+  expect(slack.calls.filter(c => c.method.startsWith('chat.'))).toHaveLength(0)
+})

@@ -350,7 +350,7 @@ export class Share {
   // ---------------------------------------------------------------- outbound (hooks → Slack)
 
   /** Tools that are plumbing, not work worth a card. */
-  private static HIDDEN_TOOLS = new Set(['SubagentHandback'])
+  private static HIDDEN_TOOLS = new Set(['SubagentHandback', 'ToolSearch'])
 
   private isOwnTool(name: string): boolean {
     if (Share.HIDDEN_TOOLS.has(name)) return true
@@ -460,7 +460,11 @@ export class Share {
           this.beginTurn()
           return
         }
-        if (/^\/(multiplayer:)?(un)?share\b/.test(prompt)) return
+        if (/^\/(multiplayer:)?(un)?share\b/.test(prompt)) {
+          // Managing the share itself isn't worth mirroring.
+          this.suppressTurn = true
+          return
+        }
         this.suppressTurn = false
         this.settlePreviousTurn()
         this.beginTurn()

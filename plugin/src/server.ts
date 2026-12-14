@@ -93,7 +93,7 @@ function newShare(): Share {
     sendVerdict,
     ownTools: OWN_TOOLS,
     cwd: projectDir,
-    host: hostname(),
+    host: hostname().replace(/\.local$/, ''),
     inboxDir: join(STATE_DIR, 'inbox'),
     inbound: channelEnabled(),
   })
