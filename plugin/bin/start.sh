@@ -23,11 +23,20 @@ echo "multiplayer: $MSG" >&2
 # Minimal MCP server over stdio (JSON-RPC, one message per line).
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 field() { printf '%s' "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([^,}]*\).*/\1/p" | head -n 1; }
+# The request's own id: the SDK writes it last ("…,"id":3}"); otherwise take the first one.
+# (Tool arguments can contain an "id" key of their own.)
+request_id() {
+  _id=$(printf '%s' "$1" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*\([^,{}]*\)}[[:space:]]*$/\1/p')
+  [ -z "$_id" ] && _id=$(printf '%s' "$1" | grep -o '"id"[[:space:]]*:[[:space:]]*[^,}]*' | head -n 1 | sed 's/^"id"[[:space:]]*:[[:space:]]*//')
+  printf '%s' "$_id"
+}
 
 while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\r')
   method=$(printf '%s' "$line" | sed -n 's/.*"method"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-  id=$(field "$line" id)
-  [ -z "$id" ] && continue # a notification
+  case "$method" in notifications/*) continue ;; esac
+  id=$(request_id "$line")
+  [ -z "$id" ] && continue
   case "$method" in
     initialize)
       version=$(field "$line" protocolVersion)

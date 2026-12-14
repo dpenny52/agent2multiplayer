@@ -200,6 +200,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         return text('{}')
 
       case 'share_session': {
+        if (resuming) await resuming
         const missing = missingConfig(config)
         if (missing.length) {
           return text(`Slack isn't connected yet (missing ${missing.join(', ')}). Call the setup tool now to connect it, then try sharing again.`, true)
@@ -250,22 +251,31 @@ try {
 
 mcp.oninitialized = () => {
   log('mcp initialized', { client: mcp.getClientVersion() })
-  void maybeResume()
+  maybeResume()
 }
 await mcp.connect(new StdioServerTransport())
 
 /** A resumed conversation whose share ended when its session exited picks the thread back up. */
-async function maybeResume() {
+let resuming: Promise<void> | null = null
+function maybeResume() {
   const rec = loadShare()
   if (!rec?.endedAt || Date.now() - rec.endedAt > RESUME_WINDOW_MS) return
-  if (missingConfig(config).length || rec.hostUser !== config.hostUser || !resumedConversation()) return
-  try {
-    share = newShare()
-    await share.resume(rec)
-  } catch (err) {
-    log('resume failed', err)
-    share = null
-  }
+  if (missingConfig(config).length || rec.hostUser !== config.hostUser) return
+  // Only the same conversation (its id survives --continue/--resume), not just any
+  // session resumed in this project.
+  const sameConversation = rec.sessionId ? rec.sessionId === process.env.CLAUDE_CODE_SESSION_ID : resumedConversation()
+  if (!sameConversation) return
+  resuming = (async () => {
+    try {
+      share = newShare()
+      await share.resume(rec)
+    } catch (err) {
+      log('resume failed', err)
+      share = null
+    }
+  })().finally(() => {
+    resuming = null
+  })
 }
 log('mcp connected')
 

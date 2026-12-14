@@ -30,6 +30,19 @@ export interface MirrorTarget {
   recipientTeamId: string
 }
 
+/** Slack errors that mean streaming can't work for this share; anything else is per-call. */
+const STREAMING_UNAVAILABLE = new Set([
+  'unknown_method',
+  'method_deprecated',
+  'not_allowed_token_type',
+  'missing_scope',
+  'not_allowed',
+  'feature_not_enabled',
+  'user_not_found',
+  'team_not_found',
+  'invalid_recipient',
+])
+
 export const LIMITS = {
   /** Slack ends a stream 10 minutes after it starts; roll over a bit before that. */
   maxAgeMs: Number(process.env.SLACK_MP_STREAM_MAX_AGE_MS) || 9 * 60 * 1000,
@@ -280,7 +293,9 @@ export class ThreadMirror {
       }
     }
     await this.endStream()
-    return open.map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+    const reopen: Chunk[] = open.map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+    if (this.sticky.size) reopen.push({ type: 'blocks', blocks: [...this.sticky.values()] })
+    return reopen
   }
 
   /** Called periodically: roll over before Slack's own stream timeout fails open tasks. */
@@ -350,8 +365,20 @@ export class ThreadMirror {
     return this.postedBlocks.get(blockId)
   }
 
-  /** Add Block Kit blocks inline in the stream; sending blocks with existing block_ids replaces them. */
-  blocks(blocks: any[]) {
+  /** Blocks that must stay visible (open approval prompts): carried into the next message on rollover. */
+  private sticky = new Map<string, any>()
+
+  /**
+   * Add Block Kit blocks inline in the stream; sending blocks with existing block_ids
+   * replaces them. `sticky` blocks are re-posted at the top of the next streamed
+   * message if this one rolls over while they're still needed.
+   */
+  blocks(blocks: any[], opts: { sticky?: boolean } = {}) {
+    for (const b of blocks) {
+      if (!b.block_id) continue
+      if (opts.sticky) this.sticky.set(b.block_id, b)
+      else this.sticky.delete(b.block_id)
+    }
     this.push({ type: 'blocks', blocks })
   }
 
@@ -359,11 +386,29 @@ export class ThreadMirror {
     if (!chunks.length) return
     if (this.fallback) return this.appendFallback(chunks)
 
+    // Block replacements for this message (e.g. a prompt's outcome) must land in it,
+    // even if the rest of the batch is about to roll over into a new message.
+    const s0 = this.stream
+    if (s0 && !retried) {
+      const isReplacement = (c: Chunk) => c.type === 'blocks' && c.blocks.every(b => s0.blockIds.has(b.block_id))
+      const replacements = chunks.filter(isReplacement)
+      if (replacements.length && replacements.length < chunks.length) {
+        await this.append(replacements)
+        chunks = chunks.filter(c => !isReplacement(c))
+      }
+    }
+
     let reopen: Chunk[] = []
     if (this.stream && this.needsRollover(this.stream, chunks)) {
       reopen = await this.rollover()
-      // A task finishing in this batch doesn't need reopening first.
+      // A task finishing (or a prompt being answered) in this batch doesn't need reopening first.
       reopen = reopen.filter(r => !chunks.some(c => c.type === 'task_update' && r.type === 'task_update' && c.id === r.id))
+      reopen = reopen.flatMap((r): Chunk[] => {
+        if (r.type !== 'blocks') return [r]
+        const replaced = new Set(chunks.flatMap(c => (c.type === 'blocks' ? c.blocks.map(b => b.block_id) : [])))
+        const keep = r.blocks.filter(b => !replaced.has(b.block_id))
+        return keep.length ? [{ type: 'blocks' as const, blocks: keep }] : []
+      })
       chunks = [...reopen, ...chunks]
     }
 
@@ -387,23 +432,38 @@ export class ThreadMirror {
       this.track(this.stream, chunks)
     } catch (err: any) {
       const code = err?.data?.error ?? String(err)
-      if (!retried && (code === 'message_not_in_streaming_state' || code === 'msg_too_long')) {
+      if (!retried && this.stream && (code === 'message_not_in_streaming_state' || code === 'msg_too_long')) {
         // Slack already finalized it (timeout) or we misjudged the size: start a fresh
-        // stream, reopening any tasks that were still running in the old one.
-        const old = this.stream
-        this.stream = null
-        const reopen: Chunk[] = [...this.openTasks]
-          .filter(([id]) => old?.taskIds.has(id) && !chunks.some(c => c.type === 'task_update' && c.id === id))
-          .map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+        // stream, reopening anything still running in the old one.
+        let reopen: Chunk[]
+        if (code === 'msg_too_long') reopen = await this.rollover()
+        else {
+          const old = this.stream
+          this.stream = null
+          reopen = [...this.openTasks]
+            .filter(([id]) => old.taskIds.has(id))
+            .map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+          if (this.sticky.size) reopen.push({ type: 'blocks', blocks: [...this.sticky.values()] })
+        }
+        reopen = reopen.filter(r => !(r.type === 'task_update' && chunks.some(c => c.type === 'task_update' && c.id === r.id)))
         return this.append([...reopen, ...chunks], true)
       }
-      if (err?.data?.error) {
-        // Any other Slack API error (streaming not available, recipient gone, …):
-        // don't lose the content, switch to plain messages for the rest of the share.
-        log('streaming failed, falling back to plain messages:', code)
+      if (STREAMING_UNAVAILABLE.has(code)) {
+        // Streaming doesn't work here at all (old workspace, missing scope, recipient
+        // gone…): switch to plain messages for the rest of the share.
+        log('streaming unavailable, falling back to plain messages:', code)
+        await this.endStream()
         this.fallback = true
-        this.stream = null
         return this.appendFallback(chunks)
+      }
+      if (err?.data?.error && chunks.some(c => c.type === 'blocks')) {
+        // Probably a block Slack didn't like. Send the rest without it, and the
+        // blocks as their own message (best effort).
+        log('stream rejected a batch with blocks, retrying without them:', code)
+        const rest = chunks.filter(c => c.type !== 'blocks')
+        if (rest.length) await this.append(rest, true).catch(e => log('retry failed', e?.data?.error ?? e))
+        await this.appendFallback(chunks.filter(c => c.type === 'blocks'))
+        return
       }
       throw err
     }
@@ -431,13 +491,17 @@ export class ThreadMirror {
       if (c.type === 'markdown_text') lines.push(c.text)
       else if (c.type === 'blocks') {
         await send()
-        const res = await this.slack.call('chat.postMessage', {
-          channel: this.target.channel,
-          thread_ts: this.target.threadTs,
-          text: 'Claude needs a decision',
-          blocks: c.blocks,
-        })
-        for (const b of c.blocks) if (b.block_id && res?.ts) this.postedBlocks.set(b.block_id, res.ts)
+        try {
+          const res = await this.slack.call('chat.postMessage', {
+            channel: this.target.channel,
+            thread_ts: this.target.threadTs,
+            text: 'Claude needs a decision',
+            blocks: c.blocks,
+          })
+          for (const b of c.blocks) if (b.block_id && res?.ts) this.postedBlocks.set(b.block_id, res.ts)
+        } catch (err: any) {
+          log('posting blocks failed', err?.data?.error ?? err)
+        }
       } else if (c.status === 'complete') lines.push(`✓ ${c.title}`)
       else if (c.status === 'error') lines.push(`✗ ${c.title}`)
     }

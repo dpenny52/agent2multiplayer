@@ -50,13 +50,19 @@ export function resumedConversation(): boolean {
   return /\s(--continue|-c|--resume|-r)(\s|=|$)/.test(' ' + (claudeArgs() ?? '') + ' ')
 }
 
-/** `claude-mp` if the user has that alias (setup offers it), else the full command. */
+/** `claude-mp` if the user's shell has that alias (setup offers it), else the full command. */
 export function suggestedLaunch(): string {
-  const rcs = [process.env.SLACK_MP_RC_FILE, '.zshrc', '.bashrc', '.bash_profile', '.config/fish/config.fish']
+  const shell = (process.env.SHELL ?? '').split('/').pop()
+  const rcs =
+    process.env.SLACK_MP_RC_FILE ? [process.env.SLACK_MP_RC_FILE]
+    : shell === 'zsh' ? ['.zshrc']
+    : shell === 'bash' ? ['.bashrc', '.bash_profile']
+    : shell === 'fish' ? ['.config/fish/config.fish']
+    : []
   for (const rc of rcs) {
-    if (!rc) continue
     try {
-      if (/alias claude-mp[= ]/.test(readFileSync(rc.startsWith('/') ? rc : join(homedir(), rc), 'utf8'))) return 'claude-mp'
+      const text = readFileSync(rc.startsWith('/') ? rc : join(homedir(), rc), 'utf8')
+      if (/^\s*alias\s+claude-mp[= ]/m.test(text)) return 'claude-mp'
     } catch {}
   }
   return LAUNCH_COMMAND

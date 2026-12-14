@@ -43,6 +43,8 @@ export interface ShareRecord {
   participants: string[]
   topic?: string
   hostUser: string
+  /** The Claude Code conversation that was shared (stays the same across --continue). */
+  sessionId?: string
   /** Set when the session exited while sharing (as opposed to /unshare). */
   endedAt?: number
 }
@@ -216,6 +218,7 @@ export class Share {
       participants: [...this.participants],
       topic: this.topic,
       hostUser: this.hostUser,
+      sessionId: process.env.CLAUDE_CODE_SESSION_ID,
       ...(endedAt ? { endedAt } : {}),
     })
   }
@@ -303,18 +306,19 @@ export class Share {
         take(whole)
         continue
       }
+      // "@alice @bob" is several people; "Doug Smith" is one name we couldn't find
+      // (never fall back to matching just "Doug": that could invite the wrong person).
       const words = ref.split(/\s+/).filter(Boolean)
-      const missing: string[] = []
-      let found = 0
+      const handles = words.length > 1 && words.every(w => /^(@|<@)|^[UW][A-Z0-9]{6,}$/.test(w))
+      if (!handles) {
+        unresolved.push(ref)
+        continue
+      }
       for (const w of words) {
         const u = await this.slack.resolveUser(w)
-        if (u) {
-          take(u)
-          found++
-        } else missing.push(w)
+        if (u) take(u)
+        else unresolved.push(w)
       }
-      // Leftover plain words next to a match are most likely the rest of a name.
-      unresolved.push(...(found ? missing.filter(w => w.startsWith('@')) : [ref]))
     }
     return { added: [...new Set(added)], unresolved }
   }
@@ -416,6 +420,8 @@ export class Share {
     if (this.pump) clearInterval(this.pump)
     this.pump = null
     if (interrupted) this.mirror.text('_⏹️ Interrupted_')
+    // Nothing in this turn can still be waiting for a decision.
+    for (const [id, p] of this.pendingPerms) if (p.open) void this.closePerm(id, interrupted ? '⏹️ Interrupted' : '☑️ Answered in the terminal')
     this.mirror.turnEnd(finalText)
     this.markAnswered(interrupted)
   }
@@ -586,7 +592,8 @@ export class Share {
   // ---------------------------------------------------------------- permission relay
 
   private permBlocks(id: string, p: PendingPerm): any[] {
-    const preview = p.preview.trim() ? '\n```' + clip(p.preview, 2600) + '```' : ''
+    // Slack caps a section's text at 3000 characters.
+    const preview = p.preview.trim() ? '\n```' + clip(p.preview, 2000) + '```' : ''
     return [
       {
         type: 'section',
@@ -594,7 +601,7 @@ export class Share {
         text: {
           type: 'mrkdwn',
           text:
-            `🔐 *Claude wants to use ${p.tool}*\n${clip(p.description, 1500)}${preview}\n` +
+            `🔐 *Claude wants to use ${p.tool}*\n${clip(p.description, 500)}${preview}\n` +
             `_Only <@${this.hostUser}> can answer: the buttons, \`yes ${id}\` / \`no ${id}\`, or the terminal._`,
         },
       },
@@ -611,7 +618,7 @@ export class Share {
 
   private resolvedBlocks(id: string, p: PendingPerm, outcome: string): any[] {
     return [
-      { type: 'section', block_id: `perm_${id}_q`, text: { type: 'mrkdwn', text: `🔐 *${p.tool}*: ${clip(p.description, 1500)}` } },
+      { type: 'section', block_id: `perm_${id}_q`, text: { type: 'mrkdwn', text: `🔐 *${p.tool}*: ${clip(p.description, 500)}` } },
       { type: 'context', block_id: `perm_${id}_a`, elements: [{ type: 'mrkdwn', text: outcome }] },
     ]
   }
@@ -625,7 +632,7 @@ export class Share {
       this.pendingPerms.set(id, p)
       if (this.pendingPerms.size > 50) this.pendingPerms.delete(this.pendingPerms.keys().next().value!)
       if (this.mirror.streaming) {
-        this.mirror.blocks(this.permBlocks(id, p))
+        this.mirror.blocks(this.permBlocks(id, p), { sticky: true })
         await this.mirror.flush()
       } else {
         const res = await this.mirror.post(`🔐 Claude wants to use ${p.tool}: ${clip(p.description, 200)}`, { blocks: this.permBlocks(id, p) }, { keepStream: true })
@@ -641,13 +648,17 @@ export class Share {
     const p = this.pendingPerms.get(id)
     if (!p?.open) return
     p.open = false
+    await this.renderOutcome(id, p, outcome)
+  }
+
+  private async renderOutcome(id: string, p: PendingPerm, outcome: string) {
     try {
       await this.mirror.flush()
       const ts = p.ts ?? this.mirror.postedMessageFor(`perm_${id}_q`)
       if (ts) {
         await this.slack.call('chat.update', { channel: this.channel, ts, text: `${outcome}: ${p.tool}`, blocks: this.resolvedBlocks(id, p, outcome) })
       } else if (this.mirror.holds(`perm_${id}_q`)) {
-        this.mirror.blocks(this.resolvedBlocks(id, p, outcome))
+        this.mirror.blocks(this.resolvedBlocks(id, p, outcome), { sticky: false })
         await this.mirror.flush()
       } else {
         // The stream it was in has finished; say it on its own line instead.
@@ -659,10 +670,12 @@ export class Share {
   }
 
   private async answerPerm(id: string, allow: boolean, by: string) {
-    if (!this.pendingPerms.has(id)) return false
+    const p = this.pendingPerms.get(id)
+    // Claim it synchronously so a double click or a late click can't send a second verdict.
+    if (!p?.open) return false
+    p.open = false
     await this.deps.sendVerdict(id, allow ? 'allow' : 'deny')
-    await this.closePerm(id, allow ? `✅ Approved by <@${by}> in Slack` : `🚫 Denied by <@${by}> in Slack`)
-    this.pendingPerms.delete(id)
+    await this.renderOutcome(id, p, allow ? `✅ Approved by <@${by}> in Slack` : `🚫 Denied by <@${by}> in Slack`)
     return true
   }
 
@@ -675,11 +688,17 @@ export class Share {
     const open = [...this.pendingPerms].filter(([, p]) => p.open && p.tool === toolName)
     if (!open.length) return
     const fold = (v: string) => v.replace(/\s+/g, ' ').trim()
-    const key = input ? Object.values(input).find((v): v is string => typeof v === 'string' && v.trim().length > 0) : undefined
-    for (const [id, p] of open) {
-      const matches = key ? fold(p.preview).includes(fold(key).slice(0, 60)) : open.length === 1
-      if (matches) void this.closePerm(id, '☑️ Answered in the terminal')
-    }
+    // Every string argument of the finished call must appear in the prompt's preview
+    // (as a quoted JSON value, so `ls` doesn't match `ls -la`). If that's still
+    // ambiguous, leave all of them alone rather than close the wrong one.
+    const values = Object.values(input ?? {})
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map(v => JSON.stringify(fold(v)).slice(0, 200))
+    const matching = open.filter(([, p]) => {
+      const preview = fold(p.preview)
+      return values.length ? values.every(v => preview.includes(v.endsWith('"') ? v : v.slice(0, -1))) : open.length === 1
+    })
+    if (matching.length === 1) void this.closePerm(matching[0][0], '☑️ Answered in the terminal')
   }
 
   // ---------------------------------------------------------------- inbound (Slack → Claude)
@@ -717,7 +736,12 @@ export class Share {
       const v = text.match(VERDICT_RE)
       if (v && this.pendingPerms.has(v[2].toLowerCase())) {
         const allow = /^(y|yes|approve|allow)$/i.test(v[1])
-        await this.answerPerm(v[2].toLowerCase(), allow, user)
+        const ok = await this.answerPerm(v[2].toLowerCase(), allow, user)
+        if (!ok) {
+          await this.slack
+            .call('chat.postEphemeral', { channel: this.channel, user, thread_ts: this.threadTs, text: 'That request was already answered.' })
+            .catch(() => {})
+        }
         return
       }
       const mentioned = mentionedUsers(text).filter(id => id !== this.botUserId && id !== this.hostUser)

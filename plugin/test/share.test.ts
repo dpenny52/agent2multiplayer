@@ -255,9 +255,9 @@ test('the approval prompt sits inline right after its tool card, and is replaced
 test("a finished call only closes its own prompt, not a parallel call's of the same tool", async () => {
   await started()
   share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
-  await share.onPermissionRequest({ request_id: 'aaaaa', tool_name: 'Bash', description: 'one', input_preview: '{"command":"npm run lint"}' })
-  await share.onPermissionRequest({ request_id: 'bbbbb', tool_name: 'Bash', description: 'two', input_preview: '{"command":"npm test"}' })
-  share.onHook({ event: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'x', tool_input: '{"command":"npm run lint"}' })
+  await share.onPermissionRequest({ request_id: 'aaaaa', tool_name: 'Bash', description: 'one', input_preview: '{ "command": "ls -la" }' })
+  await share.onPermissionRequest({ request_id: 'bbbbb', tool_name: 'Bash', description: 'two', input_preview: '{ "command": "ls" }' })
+  share.onHook({ event: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'x', tool_input: '{"command":"ls -la"}' })
   await tick()
   await share.mirror.flush()
   const outcomes = streamBlocks().filter((b: any) => b.type === 'context').map((b: any) => b.block_id)
@@ -304,5 +304,38 @@ test('invites accept full names with spaces and several handles in one string', 
   const out = await share.start({ invite: ['@Alice A', '@bob @ghost'] })
   expect([...share.participants].sort()).toEqual(['UALICE', 'UBOB'])
   expect(out).toContain('@ghost')
-  expect(out).not.toContain('Couldn\'t find these Slack users: A')
+})
+
+test("an unknown full name is reported, never half-matched to someone else", async () => {
+  const out = await share.start({ invite: ['Alice Unknown'] })
+  expect(share.participants.size).toBe(0)
+  expect(out).toContain('Alice Unknown')
+})
+
+test('a prompt answered once ignores a second click or a late "yes"', async () => {
+  await started()
+  await permission()
+  await msg('UHOST', 'yes abcde')
+  await msg('UHOST', 'no abcde')
+  expect(verdicts).toEqual([['abcde', 'allow']])
+  expect(delivered).toHaveLength(0)
+})
+
+test('prompts still open when the turn ends are closed out', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  await permission()
+  share.onHook({ event: 'Stop', last_assistant_message: 'ok' })
+  await tick()
+  await share.mirror.flush()
+  expect(JSON.stringify(streamBlocks().filter((b: any) => b.block_id === 'perm_abcde_a').at(-1))).toContain('Answered in the terminal')
+})
+
+test('a very long command still fits in the approval prompt', async () => {
+  await started()
+  share.onHook({ event: 'UserPromptSubmit', prompt: 'go' })
+  await share.onPermissionRequest({ request_id: 'lllll', tool_name: 'Bash', description: 'd'.repeat(4000), input_preview: 'x'.repeat(9000) })
+  await share.mirror.flush()
+  const q = streamBlocks().find((b: any) => b.block_id === 'perm_lllll_q')
+  expect(q.text.text.length).toBeLessThan(3000)
 })
