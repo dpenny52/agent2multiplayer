@@ -142,3 +142,35 @@ test('long text is split into multiple chunks', async () => {
   expect(chunks.length).toBeGreaterThan(1)
   for (const c of chunks) expect(c.text.length).toBeLessThanOrEqual(LIMITS.chunkText + 1)
 })
+
+test('a long-running tool survives the 10-minute rollover: closed as "continues below" and reopened', async () => {
+  m.toolStart('long', 'Run the full test suite')
+  await m.flush()
+  now += LIMITS.maxAgeMs + 1
+  ;(m as any).checkAge()
+  await m.flush()
+  m.toolEnd('long', true, 'all green')
+  await m.turnEnd()
+  const calls = slack.calls.map(c => [c.method, (c.args.chunks ?? []).map((x: any) => `${x.title}:${x.status}`).join('|')])
+  expect(calls).toEqual([
+    ['chat.startStream', 'Run the full test suite:in_progress'],
+    ['chat.appendStream', 'Run the full test suite (continues below ↓):complete'],
+    ['chat.stopStream', ''],
+    ['chat.startStream', 'Run the full test suite:in_progress'],
+    ['chat.appendStream', 'Run the full test suite:complete'],
+    ['chat.stopStream', ''],
+  ])
+})
+
+test('tasks still running when Slack times a stream out are reopened in the next one', async () => {
+  m.toolStart('a', 'Build')
+  await m.flush()
+  slack.handlers['chat.appendStream'] = () => {
+    delete slack.handlers['chat.appendStream']
+    throw slackError('message_not_in_streaming_state')
+  }
+  m.text('still going')
+  await m.flush()
+  const restart = slack.of('chat.startStream')[1]
+  expect(restart.chunks.map((c: any) => c.type + ':' + (c.title ?? ''))).toEqual(['task_update:Build', 'markdown_text:'])
+})

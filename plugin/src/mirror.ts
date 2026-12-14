@@ -31,7 +31,8 @@ export interface MirrorTarget {
 }
 
 export const LIMITS = {
-  maxAgeMs: 9 * 60 * 1000,
+  /** Slack ends a stream 10 minutes after it starts; roll over a bit before that. */
+  maxAgeMs: Number(process.env.SLACK_MP_STREAM_MAX_AGE_MS) || 9 * 60 * 1000,
   maxChars: 11_000,
   maxTasks: 45,
   maxBlocks: 45,
@@ -92,11 +93,16 @@ export class ThreadMirror {
   private statusSet = false
   closed = false
 
+  private ageTimer: ReturnType<typeof setInterval>
+
   constructor(
     private slack: SlackCaller,
     private target: MirrorTarget,
     private now: () => number = Date.now,
-  ) {}
+  ) {
+    this.ageTimer = setInterval(() => this.checkAge(), 20_000)
+    ;(this.ageTimer as any).unref?.()
+  }
 
   /** Run Slack calls strictly in order, never throwing into the caller. */
   private enqueue(fn: () => Promise<unknown>): Promise<void> {
@@ -243,6 +249,7 @@ export class ThreadMirror {
   /** Stop any stream, e.g. on shutdown. */
   close(): Promise<void> {
     this.sendLater()
+    clearInterval(this.ageTimer)
     return this.enqueue(async () => {
       await this.endStream()
       this.closed = true
@@ -250,6 +257,42 @@ export class ThreadMirror {
   }
 
   // ---- stream plumbing (only call from inside enqueue) ----
+
+  /**
+   * Close the current streamed message so a new one can start (Slack caps a stream's
+   * age, length and task count). Slack marks unfinished tasks as failed when a stream
+   * closes, so they're closed as "continues below" here and returned, to be reopened
+   * at the top of the next message.
+   */
+  private async rollover(): Promise<Chunk[]> {
+    const s = this.stream
+    if (!s) return []
+    const open = [...this.openTasks].filter(([id]) => s.taskIds.has(id))
+    if (open.length) {
+      try {
+        await this.slack.call('chat.appendStream', {
+          channel: this.target.channel,
+          ts: s.ts,
+          chunks: open.map(([id, t]) => ({ type: 'task_update', id, title: `${t.title} (continues below ↓)`, status: 'complete' })),
+        })
+      } catch (err: any) {
+        log('rollover close-out failed', err?.data?.error ?? err)
+      }
+    }
+    await this.endStream()
+    return open.map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+  }
+
+  /** Called periodically: roll over before Slack's own stream timeout fails open tasks. */
+  private checkAge() {
+    const s = this.stream
+    if (!s || this.now() - s.startedAt < LIMITS.maxAgeMs) return
+    void this.enqueue(async () => {
+      if (this.stream !== s) return
+      const reopen = await this.rollover()
+      if (reopen.length) await this.append(reopen)
+    })
+  }
 
   private async endStream(): Promise<void> {
     const s = this.stream
@@ -305,10 +348,15 @@ export class ThreadMirror {
   }
 
   private async append(chunks: Chunk[], retried = false): Promise<void> {
+    if (!chunks.length) return
     if (this.fallback) return this.appendFallback(chunks)
 
+    let reopen: Chunk[] = []
     if (this.stream && this.needsRollover(this.stream, chunks)) {
-      await this.endStream()
+      reopen = await this.rollover()
+      // A task finishing in this batch doesn't need reopening first.
+      reopen = reopen.filter(r => !chunks.some(c => c.type === 'task_update' && r.type === 'task_update' && c.id === r.id))
+      chunks = [...reopen, ...chunks]
     }
 
     // A task finishing in a new stream needs its card re-created there; that's just
@@ -332,9 +380,14 @@ export class ThreadMirror {
     } catch (err: any) {
       const code = err?.data?.error ?? String(err)
       if (!retried && (code === 'message_not_in_streaming_state' || code === 'msg_too_long')) {
-        // Slack already finalized it (timeout) or we misjudged the size: start a fresh stream.
+        // Slack already finalized it (timeout) or we misjudged the size: start a fresh
+        // stream, reopening any tasks that were still running in the old one.
+        const old = this.stream
         this.stream = null
-        return this.append(chunks, true)
+        const reopen: Chunk[] = [...this.openTasks]
+          .filter(([id]) => old?.taskIds.has(id) && !chunks.some(c => c.type === 'task_update' && c.id === id))
+          .map(([id, t]) => ({ type: 'task_update', id, title: t.title, status: 'in_progress', ...(t.details ? { details: t.details } : {}) }))
+        return this.append([...reopen, ...chunks], true)
       }
       if (['unknown_method', 'not_allowed_token_type', 'method_deprecated', 'invalid_arguments', 'missing_scope'].includes(code)) {
         log('streaming unavailable, falling back to plain messages:', code)
